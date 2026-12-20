@@ -1,0 +1,73 @@
+"""按高德 POI 坐标查有方向的路线，每一段同时提供排序、时间校验和记账依据。"""
+
+from functools import lru_cache
+from math import asin, ceil, cos, radians, sin, sqrt
+from time import monotonic
+
+from ..models.schemas import Attraction, Hotel, Location, TravelLeg
+from .amap_service import get_amap_service
+
+
+def meters(a: Location, b: Location) -> float:
+    lat1, lat2 = radians(a.latitude), radians(b.latitude)
+    h = sin((lat2 - lat1) / 2) ** 2 + cos(lat1) * cos(lat2) * sin(radians(b.longitude - a.longitude) / 2) ** 2
+    return 12_742_000 * asin(sqrt(min(1, h)))
+
+
+@lru_cache(maxsize=2048)
+def _road(city: str, start: tuple, end: tuple, mode: str, time_bucket: int, date: str, at: str):
+    # 方向不可互换。编辑或比较不同顺序时，复用同一时间窗口的高德响应。
+    return get_amap_service().route_between(
+        Location(longitude=start[0], latitude=start[1]),
+        Location(longitude=end[0], latitude=end[1]), city, city, mode, departure_date=date, departure_time=at,
+    )
+
+
+def travel_leg(city: str, left: Attraction | Hotel, right: Attraction | Hotel, transport: str, date: str = "",
+               departure: str = "") -> TravelLeg:
+    a, b = left.location, right.location
+    if not a or not b:
+        raise ValueError("行程地点缺少坐标")
+    straight = meters(a, b)
+    mode = {"步行": "walking", "自驾": "driving", "公共交通": "transit",
+            "混合": "walking" if straight <= 1000 else "transit"}.get(transport)
+    if not mode:
+        raise ValueError("未知交通方式")
+    if straight < 5:
+        return TravelLeg(origin=left.name, destination=right.name, mode="步行",
+                         distance_m=ceil(straight), minutes=1, cost=0, cost_basis="同一地点")
+    modes = [mode]
+    if mode == "transit" and straight <= 2000:
+        modes.append("walking")
+    elif mode == "walking" and transport == "混合":
+        modes.append("transit")
+    at = departure or ("09:00" if isinstance(left, Hotel) else "17:00" if isinstance(right, Hotel) else "13:00")
+    for method in modes:
+        try:
+            route = _road(city, (a.longitude, a.latitude), (b.longitude, b.latitude),
+                          method, int(monotonic() // 1800), date, at)
+            if route.distance <= 0 or route.duration <= 0:
+                continue
+            if method == "transit" and (not route.rides or not route.fare or route.fare <= 0):
+                continue
+            if method == "walking" and transport == "混合" and route.distance > 1800:
+                continue
+            break
+        except (ValueError, KeyError, TypeError, IndexError):
+            continue
+    else:
+        raise ValueError(f"未查到{left.name}到{right.name}的{transport}路线")
+    km = route.distance / 1000
+    if method == "walking":
+        label, cost, basis = "步行", 0, "免费"
+    elif method == "driving":
+        label, cost = "自驾", ceil(km * 0.8 + route.tolls)
+        basis = f"按 ¥0.8/公里估算，含过路费 ¥{route.tolls:g}"
+    else:
+        label, cost, basis = "公共交通", route.fare, "高德全段参考票价（含换乘）"
+    return TravelLeg(origin=left.name, destination=right.name, mode=label,
+                     distance_m=ceil(route.distance), minutes=ceil(route.duration / 60),
+                     cost=cost, cost_basis=basis,
+                     reference_time=at if date and method == "transit" else "",
+                     rides=route.rides if method == "transit" else [],
+                     walk_after_m=route.walk_after_m if method == "transit" else 0)
