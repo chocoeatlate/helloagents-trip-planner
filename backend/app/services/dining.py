@@ -4,9 +4,9 @@ import re
 from collections import Counter
 from math import ceil, isfinite
 
-from ..models.schemas import DayPlan, Restaurant
-from .amap_service import nearby_places, parse_amap_location
-from .trip_routes import meters
+from ..models.schemas import DayPlan, Hotel, Restaurant
+from .amap_service import nearby_places, parse_amap_location, same_city, weekly_hours
+from .trip_routes import meters, travel_leg
 from .travel_needs import GROUPS, food_conflict
 from .timetable import windows as dated_hours
 
@@ -57,7 +57,7 @@ def restaurant_choices(city, point, meal, allowance, excluded, request=None, con
         for i, row in enumerate(rows):
             uid, name = row.get("id"), row.get("name")
             kind = row.get("type") or ""
-            if (not name or not uid or uid in candidates or "餐饮服务" not in kind
+            if (not name or not uid or uid in candidates or not same_city(row, city) or "餐饮服务" not in kind
                     or re.search("夜总会|歌舞厅|KTV|洗浴|网吧", kind + name, re.I)
                     or re.search("暂停|歇业|停业|已关闭|停车场|出入口|售票|外卖专营", name)):
                 continue
@@ -111,7 +111,31 @@ def restaurant_choices(city, point, meal, allowance, excluded, request=None, con
 
     result = []
     brands = set()
-    for _, restaurant in sorted(candidates.values(), key=lambda pair: -pair[0]):
+    for _, restaurant in sorted(candidates.values(), key=lambda pair: -pair[0])[:12]:
+        if when and day:
+            # 两个方向均向高德查路，往返包含在现有餐段内，正餐至少保留 35 分钟在店。
+            start = Hotel(name="用餐停靠点", location=point, estimated_cost=1)
+            end = Hotel(name=restaurant.name, location=restaurant.location, estimated_cost=1)
+            if restaurant.distance_m > 950:
+                continue
+            hours = weekly_hours(restaurant.poi_id) or restaurant.hours
+            if dated_hours(hours, day) is None:
+                continue
+            try:
+                there = travel_leg(city, start, end, "步行")
+                back = travel_leg(city, end, start, "步行")
+            except ValueError:
+                continue
+            walking = there.minutes + back.minutes
+            if duration - walking < (20 if meal == "breakfast" else 35):
+                continue
+            at = int(when[:2]) * 60 + int(when[3:]) + there.minutes
+            arrival = f"{at // 60:02}:{at % 60:02}"
+            if not _serves(hours, meal, arrival, duration - walking, day):
+                continue
+            restaurant.hours = hours
+            restaurant.distance_m = there.distance_m
+            restaurant.walk_round_trip_minutes = walking
         brand = re.split(r"[（(]", restaurant.name)[0]
         if brand in brands:
             continue
@@ -120,7 +144,7 @@ def restaurant_choices(city, point, meal, allowance, excluded, request=None, con
         if len(result) == 3:
             break
     # 推荐不改变餐费，若有同样高分且符合预留金额的门店，为它留出一个位置。
-    if len(result) == 3 and not any(r.per_person and r.per_person <= allowance for r in result):
+    if not (when and day) and len(result) == 3 and not any(r.per_person and r.per_person <= allowance for r in result):
         affordable = [r for _, r in candidates.values() if r.per_person and r.per_person <= allowance
                       and re.split(r"[（(]", r.name)[0] not in brands]
         if affordable:

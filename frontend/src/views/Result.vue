@@ -293,7 +293,7 @@
                           <span class="badge-number">{{ index + 1 }}</span>
                         </div>
                         <div class="price-tag">
-                          {{ item.ticket_price ? '门票 ¥' + item.ticket_price : item.ticket_basis ? '预计免票' : '票价待核实' }}
+                          {{ item.ticket_source ? '参考票价 ¥' + item.ticket_price : item.ticket_price ? '门票预留 ¥' + item.ticket_price : item.category === '公共商圈' ? '公共区域' : '票价待核实' }}
                         </div>
                       </div>
                       <p v-if="attractionPhotos.get(item.name)?.length && photoCredits.has(item.name)" class="photo-credit">
@@ -349,7 +349,12 @@
                 </template>
                 <a-descriptions :column="2" size="small">
                   <a-descriptions-item label="地址">{{ day.hotel.address }}</a-descriptions-item>
-                  <a-descriptions-item label="类型">{{ day.hotel.type }}</a-descriptions-item>
+                  <a-descriptions-item label="推荐档次">{{ day.hotel.type }}</a-descriptions-item>
+                  <a-descriptions-item v-if="day.hotel.poi_id && day.hotel.location" label="位置">
+                    <a :href="'https://uri.amap.com/marker?position=' + day.hotel.location.longitude + ',' + day.hotel.location.latitude + '&name=' + encodeURIComponent(day.hotel.name)"
+                        target="_blank" rel="noopener noreferrer">在高德查看 ↗</a>
+                  </a-descriptions-item>
+                  <a-descriptions-item label="预订">实际房价和余房待向门店确认</a-descriptions-item>
                   <a-descriptions-item label="人均每晚预估">¥{{ day.hotel.estimated_cost }}</a-descriptions-item>
                   <a-descriptions-item v-if="day.hotel.rating" label="评分">{{ day.hotel.rating }}⭐</a-descriptions-item>
                   <a-descriptions-item v-if="day.hotel.distance && !checking && !reviewError" label="选址参考" :span="2">{{ day.hotel.distance }}</a-descriptions-item>
@@ -374,13 +379,13 @@
                       </div>
                       <a :href="'https://uri.amap.com/marker?position=' + shop.location.longitude + ',' + shop.location.latitude + '&name=' + encodeURIComponent(shop.name)"
                         target="_blank" rel="noopener noreferrer" :aria-label="'在高德地图查看' + shop.name">{{ shop.name }} ↗</a>
-                      <div class="cost-note">{{ shop.cuisine }} · 直线 {{ distance(shop.distance_m) }}</div>
+                      <div class="cost-note">{{ shop.cuisine }} · <template v-if="shop.walk_round_trip_minutes != null">步行往返约 {{ shop.walk_round_trip_minutes }} 分钟</template><template v-else>直线 {{ distance(shop.distance_m) }}</template></div>
                       <div v-if="shop.address" class="cost-note">{{ shop.address }}</div>
                     </article>
                   </div>
                   <div v-else class="cost-note">附近暂无评分和时段合适的门店，可按自己的口味选择。</div>
                 </section>
-                <p class="cost-note">餐厅可自由选择。高德评分和参考人均仅供比较，预算按每餐预留金额计算，路线未计入用餐绕行。</p>
+                <p class="cost-note">推荐门店的步行往返包含在用餐时间内。餐费按每餐预留金额计入预算，门店人均为高德参考，临时营业变化请向门店确认。</p>
               </template>
             </a-collapse-panel>
           </a-collapse>
@@ -562,7 +567,7 @@ const reviewError = ref('')
 const money = (amount: number) => Number(amount.toFixed(2))
 const ticketTotal = (day: DayPlan) => {
   const total = day.attractions.reduce((sum, a) => sum + (a.ticket_price ?? 0), 0)
-  return total ? '¥' + total : day.attractions.every(a => a.ticket_basis) ? '预计免票' : '待核实'
+  return total ? '¥' + total : day.attractions.every(a => a.ticket_source || a.category === '公共商圈') ? '¥0' : '票价待核实'
 }
 let revision = 0
 let timer: ReturnType<typeof setTimeout>

@@ -18,7 +18,7 @@ from .timetable import (
     FULL_DAY, HALF_DAY, MEAL_MINUTES, schedule, exposure, hours_for, weather_level,
     published_hours, needs_verified_hours, light_rain, suitable_evening, full_program,
 )
-from .travel_needs import check_intent, name_key, thematic_coverage
+from .travel_needs import check_intent, matches_required, name_key, thematic_coverage
 from .sight_filter import sight_score, transit_name
 
 
@@ -100,6 +100,38 @@ def calculate_budget(days: list[DayPlan]) -> Budget:
     )
     budget.total = round(budget.total_attractions + budget.total_hotels + budget.total_meals + budget.total_transportation, 2)
     return budget
+
+
+def verify_deliverable(plan: TripPlan) -> None:
+    """在 Agent 复核前，确认行程有完整的地图和时间证据。"""
+    for day in plan.days:
+        hotel = day.hotel
+        if not hotel or not hotel.poi_id or not hotel.location or "住宿服务" not in hotel.poi_type:
+            raise ReviewError("缺少可定位的高德住宿记录")
+        stops = [hotel, *day.attractions, hotel]
+        if len(day.legs) != len(stops) - 1:
+            raise ReviewError(f"{day.date}没有完整的酒店往返路线")
+        for left, right, leg in zip(stops, stops[1:], day.legs):
+            if (leg.origin != left.name or leg.destination != right.name
+                    or leg.minutes <= 0 or leg.distance_m < 0 or not leg.cost_basis):
+                raise ReviewError(f"{day.date}路线缺少有效的起讫点、时长或费用依据")
+            if leg.mode == "公共交通" and (not leg.reference_time or leg.cost <= 0 or not leg.rides
+                    or any(not (r.line.strip() and r.departure.strip() and r.arrival.strip()) for r in leg.rides)):
+                raise ReviewError(f"{day.date}公交路段缺少出发时刻、线路、站点或票价")
+        for sight in day.attractions:
+            if not (sight.poi_id and sight.location and sight.official_name and sight.poi_type
+                    and sight.photo_verified and sight.photos and sight.image_url in sight.photos
+                    and sight.photo_source in ("amap", "unsplash") and sight.ticket_basis
+                    and sight.visit_start and sight.visit_end):
+                raise ReviewError(f"{sight.name}缺少可核对的地点、照片、时间或费用说明")
+        for meal in day.meals:
+            if not meal.start_time or not meal.area:
+                raise ReviewError(f"{day.date}缺少可定位的用餐安排")
+            for shop in meal.restaurants:
+                if not (shop.poi_id and shop.hours and shop.walk_round_trip_minutes is not None
+                        and 0 < shop.walk_round_trip_minutes < meal.minutes):
+                    raise ReviewError(f"{shop.name}缺少营业时间或用餐步行路线")
+
 
 
 def check_dates(plan: TripPlan) -> None:
@@ -411,7 +443,7 @@ class TripInspector:
                     raise ReviewError(f"第{day.day_index+1}天少于要求的{self.minimum}个地点")
         self._verify(plan, editing)
         self.required_ids = {a.poi_id for d in plan.days for a in d.attractions
-                             if any(name_key(t) in name_key(a.name) or name_key(t) in name_key(a.official_name)
+                             if any(matches_required(t, a.name) or matches_required(t, a.official_name)
                                     for t in plan.constraints.required)}
         for day in plan.days:
             w = next((w for w in plan.weather_info if w.date == day.date), None)
@@ -492,9 +524,9 @@ class TripInspector:
             if not editing:
                 for meal in day.meals:
                     # 初稿可能按旧顺序推荐“某公园附近快餐”，定位交给结果页动态显示。
-                    meal.name = re.sub(r"^.*?(?:附近|周边|旁边)(?:的)?", "", meal.name) or "当地简餐"
-                    if meal.name == "酒店早餐":
-                        meal.name = "当地早餐"
+                    meal.address = None
+                    meal.location = None
+                    meal.description = None
                 removed = [a.name for a in original.attractions if a.poi_id not in {b.poi_id for b in day.attractions}]
                 if removed:
                     plan.adjustments.append(f"{prefix}为满足时间、路线和预算限制，移除{'、'.join(removed)}")
@@ -505,6 +537,10 @@ class TripInspector:
         if not editing and plan.review_issues:
             raise ReviewError("。".join(plan.review_issues))
         attach_dining(plan.city, selected, context, plan.constraints)
+        for day in selected:
+            for meal in day.meals:
+                # 推荐门店基于高德真实记录，模型写的菜名不代表菜单或过敏原已经核实。
+                meal.name = {"breakfast": "早餐", "lunch": "午餐", "dinner": "晚餐"}[meal.type]
         plan.hotel_nights = hotel_nights(len(selected))
         plan.budget = calculate_budget(selected)
         if limit and plan.budget.total > limit:

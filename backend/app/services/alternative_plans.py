@@ -5,7 +5,7 @@ import re
 from ..models.schemas import Attraction, DayPlan, Meal, TripPlan
 from .amap_service import parse_amap_location
 from .timetable import exposure, light_rain, weather_level, full_program
-from .travel_needs import name_key
+from .travel_needs import matches_required, name_key
 from .trip_inspector import half_days
 from .trip_routes import meters
 from .sight_filter import sight_score
@@ -56,7 +56,7 @@ def alternative_plans(request, rules, forecast, catalog, unavailable=None):
 
     required = []
     for term in rules.required:
-        matches = [s for s in points if name_key(term) in name_key(s)]
+        matches = [s for s in points if matches_required(term, s)]
         if not matches:
             return
         match = min(matches, key=len)

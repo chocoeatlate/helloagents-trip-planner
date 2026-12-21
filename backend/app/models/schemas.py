@@ -131,6 +131,7 @@ class Restaurant(BaseModel):
     per_person: int | None = None
     hours: str = ""
     business_area: str = ""
+    walk_round_trip_minutes: int | None = None
 
 
 class Meal(BaseModel):
@@ -152,6 +153,8 @@ class Meal(BaseModel):
 
 class Hotel(BaseModel):
     """酒店信息"""
+    poi_id: str = ""
+    poi_type: str = ""
     name: str = Field(..., description="酒店名称")
     address: str = Field(default="", description="酒店地址")
     location: Optional[Location] = Field(default=None, description="酒店位置")

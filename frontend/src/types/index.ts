@@ -45,6 +45,7 @@ export interface Restaurant {
   distance_m: number
   cuisine: string
   rating?: number | null
+  walk_round_trip_minutes?: number | null
   per_person?: number | null
   hours: string
 }
@@ -65,6 +66,8 @@ export interface Meal {
 }
 
 export interface Hotel {
+  poi_id?: string
+  poi_type?: string
   name: string
   address: string
   location?: Location

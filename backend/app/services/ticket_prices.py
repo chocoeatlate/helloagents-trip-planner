@@ -71,7 +71,7 @@ def _review_zero_prices(city, pending):
         if type(price) is not int or price < 0:
             raise UncertainPrice(item.name)
         item.ticket_price = price
-        item.ticket_basis = "模型复核的成人票预估" if price else "预计免门票，可能需要预约"
+        item.ticket_basis = "预算暂按此金额预留，实际票价待核实" if price else "尚无公开票价依据，预算暂按 ¥0 预留"
 
 
 def check_ticket_prices(plan: TripPlan, editing: bool):
@@ -92,8 +92,8 @@ def check_ticket_prices(plan: TripPlan, editing: bool):
                 continue
             item.ticket_source = None
             if item.ticket_price > 0:
-                item.ticket_basis = "成人票预估"
-            elif not editing or item.ticket_basis != "预计免门票，可能需要预约":
+                item.ticket_basis = "预算暂按此金额预留，实际票价待核实"
+            elif not editing or not item.ticket_basis:
                 pending.append((item, day.date))
     if pending:
         _review_zero_prices(plan.city, pending)

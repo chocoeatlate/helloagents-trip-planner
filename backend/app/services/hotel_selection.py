@@ -61,7 +61,7 @@ def _catalog(plan: TripPlan, preference: str, center: Location | None):
             info = row.get("biz_ext")
             rating = str(info.get("rating") or "") if isinstance(info, dict) else ""
             address = "".join(s for s in (row.get("adname"), row.get("address")) if isinstance(s, str))
-            places[row["id"]] = (score, name, kind, point, address, note, rating)
+            places[row["id"]] = (score, name, kind, point, address, note, rating, row["id"])
 
     for anchor in anchors:
         try:
@@ -109,23 +109,24 @@ def recommend_hotels(plan: TripPlan, request: TripRequest, agent) -> list[Hotel]
         "同行": request.travelers, "补充": request.free_text_input, "追加": request.revisions,
         "每日顺序": [[a.name for a in d.attractions] for d in plan.days],
         "酒店": [{"id": i, "名称": name, "类别": kind, "地址": address, "位置": note}
-               for i, (_, name, kind, _, address, note, _) in enumerate(rows)],
+               for i, (_, name, kind, _, address, note, _, _) in enumerate(rows)],
     }
     agent.clear_history()
     raw = agent.run(json.dumps(prompt, ensure_ascii=False), temperature=0.2,
                     response_format={"type": "json_object"}, timeout=60)
     quotes = json.loads(raw[raw.find("{"):raw.rfind("}") + 1])
     ranked = []
-    for i, (score, name, _, point, address, note, rating) in enumerate(rows):
+    for i, (score, name, poi_type, point, address, note, rating, uid) in enumerate(rows):
         offer = quotes.get(str(i)) if isinstance(quotes, dict) else None
         if not isinstance(offer, dict):
             continue
         price, kind = offer.get("price"), offer.get("type")
-        if type(price) is not int or price <= 0 or not isinstance(kind, str) or not kind.strip():
+        if type(price) is not int or price <= 0 or kind not in ("经济型酒店", "舒适型酒店", "豪华酒店", "民宿", "青年旅舍"):
             continue
         if kind == "青年旅舍" and set(request.travelers).intersection({"有老人", "亲子"}):
             continue
         hotel = Hotel(name=name, type=kind, estimated_cost=price, location=point,
+                      poi_id=uid, poi_type=poi_type,
                       address=address, distance=note, center=center, rating=rating)
         ranked.append((score + (0.12 if kind == request.accommodation else 0), hotel))
     if not ranked:

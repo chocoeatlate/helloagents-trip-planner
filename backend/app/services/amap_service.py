@@ -211,7 +211,9 @@ class AmapService:
 
     def get_weather(self, city: str) -> list[WeatherInfo]:
         forecasts = _amap_query("weather/weatherInfo", city=city, extensions="all").get("forecasts") or []
-        if not forecasts:
+        match = next((row for row in forecasts if same_city({"cityname": row.get("city")}, city)
+                      or str(row.get("adcode")) == city), None)
+        if match is None:
             return []
         return [
             WeatherInfo(
@@ -223,7 +225,7 @@ class AmapService:
                 wind_direction=forecast.get("daywind") or "",
                 wind_power=forecast.get("daypower") or "",
             )
-            for forecast in forecasts[0].get("casts", [])
+            for forecast in match.get("casts", [])
         ]
 
     def plan_route(

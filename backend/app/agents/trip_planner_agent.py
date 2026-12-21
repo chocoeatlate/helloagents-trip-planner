@@ -12,7 +12,7 @@ from ..services.llm_service import get_llm
 from ..services.alternative_plans import alternative_plans
 from ..services.timetable import full_program
 from ..services.amap_service import get_amap_service
-from ..services.trip_inspector import ReviewError, TripInspector, half_days, hotel_nights
+from ..services.trip_inspector import ReviewError, TripInspector, half_days, hotel_nights, verify_deliverable
 from ..models.schemas import TripRequest, TripPlan
 from ..services.travel_needs import (
     INTENT_PROMPT, REVIEW_PROMPT, RevisionNeeded, apply_revisions, audit, candidates, parse_intent, priorities, summary,
@@ -205,6 +205,7 @@ class MultiAgentTripPlanner:
                 inspector.review(plan, request, self.hotel_agent)
                 if plan.review_issues:
                     raise ReviewError("。".join(plan.review_issues))
+                verify_deliverable(plan)
                 _retry_call(lambda: audit(self.reviewer_agent, request, plan, previous), checkpoint)
                 # 反馈只用于后续推理，不写入用户的行程、导出内容或浏览器缓存。
                 plan.adjustments.clear()
@@ -289,16 +290,31 @@ class MultiAgentTripPlanner:
         fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", response, re.IGNORECASE | re.DOTALL)
         raw = fenced[1] if fenced else response[response.find("{"):response.rfind("}") + 1]
         data = json.loads(raw)
-        if isinstance(data, dict) and isinstance(data.get("days"), list):
-            for i, day in enumerate(data["days"]):
-                if isinstance(day, dict):
-                    day.update(day_index=i, transportation=request.transportation, description="",
-                               hotel=None, economy_hotel=None)
-                    meals = day.get("meals")
-                    for meal in meals if isinstance(meals, list) else []:
-                        if isinstance(meal, dict):
-                            meal["allowance"] = None
-        plan = TripPlan.model_validate(data)
+        def take_fields(value, fields):
+            return {key: value[key] for key in fields if key in value}
+
+        if not isinstance(data, dict) or not isinstance(data.get("days"), list):
+            raise ReviewError("需要包含日期和每日安排的 JSON")
+        draft = take_fields(data, ("city", "start_date", "end_date"))
+        draft["overall_suggestions"] = ""
+        draft["days"] = []
+        for i, day in enumerate(data["days"]):
+            if not isinstance(day, dict):
+                raise ReviewError("需要逐日安排景点和用餐")
+            clean = take_fields(day, ("date",))
+            clean.update(day_index=i, transportation=request.transportation, description="")
+            for key, fields in (
+                ("attractions", ("name", "visit_duration", "ticket_price")),
+                ("meals", ("type", "name", "estimated_cost")),
+            ):
+                rows = day.get(key)
+                if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+                    raise ReviewError("缺少有效的景点或餐饮列表")
+                clean[key] = [take_fields(row, fields) for row in rows]
+            for attraction in clean["attractions"]:
+                attraction["description"] = ""
+            draft["days"].append(clean)
+        plan = TripPlan.model_validate(draft)
         if (plan.city.strip().removesuffix("市") != request.city.removesuffix("市")
                 or plan.start_date != request.start_date or plan.end_date != request.end_date
                 or len(plan.days) != request.travel_days):

@@ -1,7 +1,7 @@
 """按高德 POI 坐标查有方向的路线，每一段同时提供排序、时间校验和记账依据。"""
 
 from functools import lru_cache
-from math import asin, ceil, cos, radians, sin, sqrt
+from math import asin, ceil, cos, isfinite, radians, sin, sqrt
 from time import monotonic
 
 from ..models.schemas import Attraction, Hotel, Location, TravelLeg
@@ -46,7 +46,9 @@ def travel_leg(city: str, left: Attraction | Hotel, right: Attraction | Hotel, t
         try:
             route = _road(city, (a.longitude, a.latitude), (b.longitude, b.latitude),
                           method, int(monotonic() // 1800), date, at)
-            if route.distance <= 0 or route.duration <= 0:
+            if not isfinite(route.distance) or route.distance <= 0 or route.duration <= 0:
+                continue
+            if method == "driving" and (not isfinite(route.tolls) or route.tolls < 0):
                 continue
             if method == "transit" and (not route.rides or not route.fare or route.fare <= 0):
                 continue
