@@ -46,7 +46,10 @@
         placeholder="例如保留博物馆，去掉步行街，换成更适合孩子的室内活动" :rows="4" />
       <p style="margin: 16px 0 5px">全程人均预算上限（元，可留空）</p>
       <a-input-number v-model:value="newBudget" :disabled="regenerating" :min="1" :max="10000000" :precision="0" />
-      <p v-if="regenerating" role="status">正在更新路线和费用，原行程已保留…</p>
+      <div v-if="regenerating" role="status">
+        <a-progress :percent="replanProgress" status="active" />
+        {{ replanStatus }}
+      </div>
       <p v-if="replanError" class="excess" role="alert">{{ replanError }}</p>
     </a-modal>
     <div v-if="tripPlan" class="content-wrapper">
@@ -154,7 +157,7 @@
           <template v-if="reviewError">
             {{ reviewError }} <a-button size="small" @click="scheduleReview">重试</a-button>
           </template>
-          <template v-else>{{ tripPlan.review_issues.join('。') }}。请调整后再保存。</template>
+          <template v-else>请调整本次编辑后再保存，或取消编辑并重新规划。</template>
         </div>
 
         <!-- 每日行程:可折叠 -->
@@ -169,7 +172,8 @@
                 <div class="day-header">
                   <span class="day-title">第{{ day.day_index + 1 }}天</span>
                   <span v-if="day.available_minutes && !checking && !reviewError" :class="{excess: day.used_minutes > day.available_minutes}">
-                    {{ day.available_minutes === 300 ? '半天' : '全天' }} · {{ duration(day.used_minutes) }} / {{ day.available_minutes / 60 }} 小时
+                    <template v-if="day.available_minutes === 300">半天 · 游览、交通及等候 {{ duration(day.used_minutes - (day.meal_minutes || 60)) }} / 4 小时 · 另含一餐</template>
+                    <template v-else>全天 · {{ duration(day.used_minutes) }} / {{ day.available_minutes / 60 }} 小时</template>
                   </span>
                   <span class="day-date">{{ day.date }}</span>
                 </div>
@@ -299,7 +303,7 @@
                       </p>
 
                       <template v-if="!checking && !reviewError && item.visit_start">
-                        <strong>{{ item.visit_start }}–{{ item.visit_end }} · 计划游览</strong>
+                        <strong>{{ item.visit_period }} {{ item.visit_start }}–{{ item.visit_end }} · 计划游览</strong>
                         <div class="cost-note">{{ item.hours_note }}</div>
                         <details v-if="item.weekly_hours" class="cost-note">
                           <summary>{{ item.hours_source ? '公告开放时间' : '高德常规开放时间' }}</summary>
@@ -455,6 +459,9 @@ const newBudget = ref<number | null>(null)
 const replanning = ref(false)
 const regenerating = ref(false)
 const replanError = ref('')
+const replanStatus = ref('')
+const replanProgress = ref(0)
+let activeReplan: AbortController | undefined
 
 const openReplan = () => {
   changes.value = ''
@@ -481,18 +488,26 @@ const replacePlan = async (updated: TripPlan) => {
 const submitReplan = async () => {
   const current = tripPlan.value
   if (!current || regenerating.value || !changes.value.trim()) return
+  const controller = new AbortController()
+  activeReplan = controller
+  replanProgress.value = 0
+  replanStatus.value = '正在准备行程'
   regenerating.value = true
   replanError.value = ''
   try {
-    const updated = await replanTrip(current, changes.value.trim(), newBudget.value)
-    if (tripPlan.value !== current) return
+    const updated = await replanTrip(current, changes.value.trim(), newBudget.value, (percent, text) => {
+      replanProgress.value = percent
+      replanStatus.value = text
+    }, controller.signal)
+    if (controller.signal.aborted || tripPlan.value !== current) return
     previousPlan.value = current
     await replacePlan(updated)
     replanning.value = false
     message.success('行程已更新')
   } catch (error: any) {
-    replanError.value = error.message
+    if (!controller.signal.aborted) replanError.value = error.message + ' 原行程已保留。'
   } finally {
+    activeReplan = undefined
     regenerating.value = false
   }
 }
@@ -579,6 +594,7 @@ const resetReview = () => {
 }
 
 onUnmounted(() => {
+  activeReplan?.abort()
   resetReview()
   map?.destroy()
 })
@@ -612,6 +628,7 @@ const scheduleReview = () => {
         draft.hotel = day.hotel
         draft.accommodation = day.accommodation
         day.attractions.forEach((item, j) => {
+          draft.attractions[j].visit_period = item.visit_period
           draft.attractions[j].visit_start = item.visit_start
           draft.attractions[j].visit_end = item.visit_end
           draft.attractions[j].hours_note = item.hours_note

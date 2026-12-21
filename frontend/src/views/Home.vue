@@ -116,12 +116,12 @@
                     第 {{ n }} 天 {{ formData.start_date?.add(n - 1, 'day').format('MM/DD') }}
                   </a-select-option>
                 </a-select>
-                <div class="form-hint">全天 10 小时，早、中、晚餐各留 30、60、60 分钟。半天 5 小时含一顿正餐。均计入交通和等候时间。</div>
+                <div class="form-hint">全天安排三餐，半天仅安排一餐</div>
               </a-form-item>
             </a-col>
           </a-row>
           <div class="form-hint">全程住同一家酒店，每天从酒店出发并返回。一日游预留一晚房费，多日游按天数减一晚计费。</div>
-          <div class="form-hint">预算含门票、住宿、餐饮和市内交通，不含往返目的地的大交通。先排景点，再按景点分布和市中心位置选酒店。餐费按人均预留，门店可自由选择，超支时可调低住宿档次或减少景点。</div>
+          <div class="form-hint">预算含门票、住宿、餐饮和市内交通，不含往返目的地的大交通。</div>
         </div>
 
         <!-- 第二步:偏好设置 -->
@@ -232,7 +232,7 @@
               }"
               :stroke-width="10"
             />
-            <p class="loading-status">
+            <p class="loading-status" role="status">
               {{ loadingStatus }}
             </p>
           </div>
@@ -243,7 +243,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, watch } from 'vue'
+import { ref, reactive, watch, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { generateTripPlan } from '@/services/api'
@@ -291,25 +291,21 @@ watch([() => formData.start_date, () => formData.end_date], ([start, end]) => {
   }
 })
 
+let active: AbortController | undefined
+onUnmounted(() => active?.abort())
+
 const handleSubmit = async () => {
+  if (loading.value) return
   if (!formData.start_date || !formData.end_date) {
     message.error('请选择日期')
     return
   }
 
+  const controller = new AbortController()
+  active = controller
   loading.value = true
   loadingProgress.value = 0
-  loadingStatus.value = '正在初始化...'
-
-  // 模拟进度更新
-  const progressInterval = setInterval(() => {
-    if (loadingProgress.value < 90) {
-      loadingProgress.value += 10
-
-      // 仅显示总体进度，实际检索与重排会交替进行。
-      loadingStatus.value = '正在按旅行条件查询地点、天气和路线，首次规划可能需要几分钟…'
-    }
-  }, 500)
+  loadingStatus.value = '正在准备行程'
 
   try {
     const requestData: TripFormData = {
@@ -326,34 +322,18 @@ const handleSubmit = async () => {
       free_text_input: formData.free_text_input
     }
 
-    const response = await generateTripPlan(requestData)
-
-    clearInterval(progressInterval)
-    loadingProgress.value = 100
-    loadingStatus.value = '✅ 完成!'
-
-    if (response.success && response.data) {
-      // 保存到sessionStorage
-      sessionStorage.setItem('tripPlan', JSON.stringify(response.data))
-
-      message.success('旅行计划生成成功!')
-
-      // 短暂延迟后跳转
-      setTimeout(() => {
-        router.push('/result')
-      }, 500)
-    } else {
-      message.error(response.message || '生成失败')
-    }
+    const plan = await generateTripPlan(requestData, (percent, text) => {
+      loadingProgress.value = percent
+      loadingStatus.value = text
+    }, controller.signal)
+    if (controller.signal.aborted) return
+    sessionStorage.setItem('tripPlan', JSON.stringify(plan))
+    await router.push('/result')
   } catch (error: any) {
-    clearInterval(progressInterval)
-    message.error(error.message || '生成旅行计划失败,请稍后重试')
+    if (!controller.signal.aborted) message.error(error.message || '规划服务暂时不可用')
   } finally {
-    setTimeout(() => {
-      loading.value = false
-      loadingProgress.value = 0
-      loadingStatus.value = ''
-    }, 1000)
+    active = undefined
+    loading.value = false
   }
 }
 </script>

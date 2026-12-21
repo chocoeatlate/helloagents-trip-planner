@@ -35,19 +35,71 @@ apiClient.interceptors.response.use(
   }
 )
 
-/**
- * 生成旅行计划
- */
-export async function generateTripPlan(formData: TripFormData): Promise<TripPlanResponse> {
-  try {
-    const response = await apiClient.post<TripPlanResponse>('/api/trip/plan', formData, { timeout: 360000 })
-    return response.data
-  } catch (error: any) {
-    console.error('生成旅行计划失败:', error)
-    const detail = error.response?.data?.detail
-    const validationMessage = Array.isArray(detail) ? detail[0]?.msg?.replace(/^Value error, /, '') : detail
-    throw new Error(validationMessage || error.message || '生成旅行计划失败')
+// 每次请求独占一个进度流。后端重排期间只有 checking 状态，不传中间稿或复核意见。
+const stages = {
+  searching: { percent: 20, text: '正在查询地点和天气' },
+  planning: { percent: 50, text: '正在规划行程' },
+  checking: { percent: 85, text: '行程正在校验' }
+} as const
+
+type ProgressHandler = (percent: number, text: string) => void
+type PlanEvent = { stage?: keyof typeof stages, result?: TripPlanResponse, error?: string }
+
+async function streamPlan(
+  action: 'plan' | 'replan', payload: object, onProgress: ProgressHandler, signal: AbortSignal
+): Promise<TripPlan> {
+  const unavailable = '与规划服务的连接已中断，请稍后再试。'
+  const response = await fetch(API_BASE_URL.replace(/\/$/, '') + '/api/trip/' + action + '/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal
+  }).catch(() => { throw new Error(unavailable) })
+
+  if (!response.ok || !response.body) {
+    throw new Error(response.status === 422 ? '请确认旅行日期和输入内容。' : unavailable)
   }
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let pending = ''
+  try {
+    while (true) {
+      const { value, done } = await reader.read().catch(() => { throw new Error(unavailable) })
+      pending += decoder.decode(value, { stream: !done })
+      const lines = pending.split('\n')
+      pending = done ? '' : lines.pop()!
+      for (const line of lines) {
+        if (!line.trim()) continue
+        let event: PlanEvent
+        try {
+          event = JSON.parse(line)
+        } catch {
+          throw new Error(unavailable)
+        }
+        if (event.error) throw new Error(event.error)
+        if (event.stage && stages[event.stage]) {
+          const { percent, text } = stages[event.stage]
+          onProgress(percent, text)
+        }
+        if (event.result?.success && event.result.data?.days.length) {
+          onProgress(100, '行程已生成')
+          return event.result.data
+        }
+      }
+      if (done) throw new Error(unavailable)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+}
+
+export function generateTripPlan(form: TripFormData, onProgress: ProgressHandler, signal: AbortSignal) {
+  return streamPlan('plan', form, onProgress, signal)
+}
+
+export function replanTrip(plan: TripPlan, changes: string, budget: number | null,
+                           onProgress: ProgressHandler, signal: AbortSignal) {
+  return streamPlan('replan', { plan, changes, budget_limit: budget }, onProgress, signal)
 }
 
 /**
@@ -79,17 +131,4 @@ export default apiClient
 export async function getAttractionPhotos(city: string, name: string): Promise<{ photos: string[], credit?: PhotoCredit }> {
   const { data } = await apiClient.get('/api/poi/photo', { params: { city, name } })
   return { photos: data.data?.photo_urls ?? [], credit: data.data?.credit ?? undefined }
-}
-
-
-export async function replanTrip(plan: TripPlan, changes: string, budget: number | null): Promise<TripPlan> {
-  try {
-    const { data } = await apiClient.post<TripPlanResponse>('/api/trip/replan',
-      { plan, changes, budget_limit: budget }, { timeout: 360000 })
-    if (!data.success || !data.data) throw new Error(data.message)
-    return data.data
-  } catch (error: any) {
-    const detail = error.response?.data?.detail
-    throw new Error(typeof detail === 'string' ? detail : '重新规划失败，请检查修改要求后重试')
-  }
 }

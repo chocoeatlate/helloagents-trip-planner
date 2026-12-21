@@ -16,6 +16,7 @@ export interface Attraction {
   location: Location
   visit_duration: number
   official_name?: string
+  visit_period?: string
   visit_start?: string
   visit_end?: string
   weekly_hours?: string

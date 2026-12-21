@@ -7,6 +7,12 @@ from ..models.schemas import TripPlan
 from .llm_service import get_llm
 
 
+class UncertainPrice(ValueError):
+    def __init__(self, name):
+        self.name = name
+        super().__init__(f"{name}门票不明确，请核实价格或改选票价明确的景点")
+
+
 def published_price(city: str, name: str, day: str) -> tuple[int, str, str] | None:
     """按城市和全名匹配公开票价，避免给景区外的街巷、广场和附属设施套票价。"""
     city = city.removesuffix("市")
@@ -63,7 +69,7 @@ def _review_zero_prices(city, pending):
     for i, (item, _) in enumerate(pending):
         price = prices.get(str(i)) if isinstance(prices, dict) else None
         if type(price) is not int or price < 0:
-            raise ValueError(f"{item.name}门票不明确，请核实价格或改选票价明确的景点")
+            raise UncertainPrice(item.name)
         item.ticket_price = price
         item.ticket_basis = "模型复核的成人票预估" if price else "预计免门票，可能需要预约"
 

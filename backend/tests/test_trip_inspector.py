@@ -63,7 +63,7 @@ class InspectorFixture(unittest.TestCase):
             ("attach_dining", lambda *args: None),
             ("check_ticket_prices", lambda plan, editing: None),
             ("travel_leg", fake_leg),
-            ("verified_place", lambda city, name, photos: dict(location=location(name), poi_id=name)),
+            ("verified_place", lambda city, name, photos: dict(location=location(name), poi_id=name, poi_type="特色商业街")),
         ]:
             change = patch("app.services.trip_inspector." + key, mock)
             change.start()
@@ -118,7 +118,7 @@ class InspectorTests(InspectorFixture):
             self.assertEqual(plan.budget.total_meals, 30)
             plan.days[0].attractions.reverse()
             TripInspector().review(plan)
-            self.assertEqual([m.area for m in plan.days[0].meals], ["C", "B", "A"])
+            self.assertEqual([m.area for m in plan.days[0].meals], ["C", "C", "A"])
             self.assertNotEqual(plan.days[0].meals[-1].restaurants[0].poi_id, before)
             self.assertEqual(plan.days[0].meals[-1].allowance, 10)
             self.assertEqual(plan.budget.total_meals, 30)
@@ -235,7 +235,7 @@ class InspectorTests(InspectorFixture):
         agent.intent_agent = Mock()
         agent.reviewer_agent = Mock()
         agent.reviewer_agent.run.return_value = '{"decision":"accept","issues":[]}'
-        agent.planner_agent.run.side_effect = [draft("AA")[0].model_dump_json(), plan.model_dump_json()]
+        agent.planner_agent.run.side_effect = [draft("AAA")[0].model_dump_json(), plan.model_dump_json()]
         with patch("app.agents.trip_planner_agent.candidates", return_value=[{}]), patch(
             "app.agents.trip_planner_agent.get_amap_service"
         ) as service:

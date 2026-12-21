@@ -8,7 +8,7 @@ from app.config import ECNU_API
 class PhotoTests(unittest.TestCase):
     def setUp(self):
         self.source = "https://aos-comment.amap.com/fixture.jpg"
-        self.poi = dict(id="site", name="博物馆(中心馆)", cityname="测试市", location="120,30",
+        self.poi = dict(id="site", name="博物馆(中心馆)", type="科教文化服务;博物馆;博物馆", cityname="测试市", location="120,30",
                         photos=[{"url": self.source, "title": "主建筑全景"}])
         self.fallback = "https://images.unsplash.com/photo-new"
         self.photo = dict(url=self.fallback, profile_url="https://unsplash.com/@artist",

@@ -5,6 +5,10 @@ from functools import lru_cache
 
 from ..models.schemas import DayPlan
 
+FULL_DAY = 12 * 60  # 09:00–21:00，含三餐和酒店往返
+HALF_VISIT = 4 * 60  # 游览、交通和等候
+HALF_DAY = HALF_VISIT + 60
+
 MEAL_MINUTES = {"breakfast": 30, "lunch": 60, "dinner": 60, "snack": 15}
 WEEK = "一二三四五六日"
 WHEN = r"(\d{1,2}):([0-5]\d)"
@@ -92,6 +96,11 @@ def weather_level(w):
     return 0
 
 
+def light_rain(w):
+    """仅限普通小雨，雷暴、大雨及其他高风险情形仍用室内限制。"""
+    return bool(w and weather_level(w) == 1 and w.day_weather.strip() in {"小雨", "毛毛雨", "零星小雨", "阵雨"})
+
+
 def published_hours(item, when):
     """仅给精确匹配的场馆补充有政府或馆方出处的日场时间。"""
     if item.poi_id == "B0GKOS77AU" and item.official_name == "上海四行仓库抗战纪念馆":
@@ -113,6 +122,30 @@ def needs_verified_hours(item):
                           item.official_name + item.poi_type))
 
 
+def full_program(request, rules):
+    """明确限量或要求提早结束时，尊重用户约束，不用额外景点填时间。"""
+    if rules.max_places and rules.max_places < 3:
+        return False
+    for line in reversed([request.free_text_input or "", *request.revisions]):
+        if re.search(r"晚上(?:也要|也安排|想去)|恢复夜游", line):
+            return True
+        if re.search(r"(?:晚上|夜间|晚饭后)(?:不|休息|回酒店|留空|自由)|不(?:要|安排)?夜游|只玩白天|只去一个", line):
+            return False
+    return True
+
+
+def suitable_evening(item, day):
+    """有营业时间时还要校验实际入场和离场。没有时只接受公共街区等可辨认的夜游地点。"""
+    if day.night_indoor and item.exposure != "室内":
+        return False
+    slots = hours_for(item, day.date)
+    if slots is not None:
+        return any(max(18*60, a) <= cutoff and max(18*60, a) + item.visit_duration <= b
+                   for a, b, cutoff in slots)
+    return bool(re.search("步行街|商业街|历史街区|老街|商圈|夜市|外滩|滨江步道|城市广场|不夜城",
+                          item.name + item.poi_type))
+
+
 def schedule(day: DayPlan, order, route, *, precise=False):
     """route(left, right, departure) 返回真实路段。餐饮不产生停靠点或虚构路段。"""
     start = now = int(day.start_time[:2])*60 + int(day.start_time[3:])
@@ -120,14 +153,16 @@ def schedule(day: DayPlan, order, route, *, precise=False):
     issues, legs, sights, meals = [], [], [], []
     previous = day.hotel
     last = len(order) - 1
-    midday = last // 2
-    if len(order) > 2:
-        total = sum(a.visit_duration for a in order)
-        midday = min(range(last), key=lambda i: (abs(sum(a.visit_duration for a in order[:i+1]) - total/2), abs(i-midday)))
-
-    # 午后半天如果保留的是午餐，在到达首站后用餐。
-    lunch_first = start >= 13*60 and any(m.type == "lunch" for m in day.meals)
-    if day.available_minutes == 300:
+    half = day.available_minutes == HALF_DAY
+    spread = not half and len(order) >= 3 and day.require_periods
+    # 完整日的末站留给晚餐后的夜游。按游览时长选择午餐分界，午后至少留一站。
+    before_dinner = order[:-1] if spread else order
+    midday = 0
+    if len(before_dinner) > 1:
+        midday = min(range(len(before_dinner) - 1), key=lambda i: abs(
+            sum(a.visit_duration for a in before_dinner[:i+1]) + 15*i - 135))
+    lunch_first = half and start >= 13*60 and any(m.type == "lunch" for m in day.meals)
+    if half:
         midday = last
 
     def eat(kind, index):
@@ -135,7 +170,7 @@ def schedule(day: DayPlan, order, route, *, precise=False):
         for m in day.meals:
             if m.type == kind:
                 # 早到留作自由时间，随同等候开门计入整天上限。下午半天需预留返程。
-                earliest = {"lunch": 11*60, "dinner": 16*60+30 if day.available_minutes == 300 else 17*60}
+                earliest = {"lunch": 11*60+30, "dinner": 16*60+30 if half else 17*60}
                 gap = max(0, earliest.get(kind, 0) - now)
                 now += gap
                 waits += gap
@@ -159,6 +194,10 @@ def schedule(day: DayPlan, order, route, *, precise=False):
             eat("breakfast", 0)
             if lunch_first:
                 eat("lunch", 0)
+        if spread and i == last:
+            eat("dinner", i)
+            if not suitable_evening(item, day):
+                issues.append(item.name + "不适合晚间游览，请换成当晚开放的当地特色地点")
         windows_today = hours_for(item, day.date)
         note = "开放时间未核实，请出发前确认"
         if windows_today is not None:
@@ -174,7 +213,8 @@ def schedule(day: DayPlan, order, route, *, precise=False):
                 note = "预计闭馆 " + clock(close) if close < 1440 else "常规时段覆盖本次游览"
                 if cutoff < close:
                     note += " · 最晚入场 " + clock(cutoff)
-        sights.append(item.model_copy(update=dict(visit_start=clock(now), visit_end=clock(now+item.visit_duration),
+        period = "早上" if now < 12*60 else "下午" if now < 18*60 else "晚上"
+        sights.append(item.model_copy(update=dict(visit_period=period, visit_start=clock(now), visit_end=clock(now+item.visit_duration),
                                                   hours_note=note)))
         now += item.visit_duration
         previous = item
@@ -182,7 +222,10 @@ def schedule(day: DayPlan, order, route, *, precise=False):
             eat("lunch", i)
         if i == max(midday, last-1):
             eat("snack", i)
-    eat("dinner", last)
+    if not spread:
+        eat("dinner", last)
+    if day.require_periods and {a.visit_period for a in sights} != {"早上", "下午", "晚上"}:
+        issues.append("全天须在早上、下午和晚上各安排实际游览，不能只留用餐或等候时间")
     if day.hotel and not move(previous, day.hotel):
         return None
     stops = [day.hotel, *sights, day.hotel] if day.hotel else sights

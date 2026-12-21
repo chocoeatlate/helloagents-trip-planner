@@ -1,17 +1,81 @@
 """多智能体旅行规划系统"""
 
 import json
+from collections.abc import Callable
+from concurrent.futures import CancelledError
+import logging
 import re
 from hello_agents import SimpleAgent
 from pydantic import ValidationError
 
 from ..services.llm_service import get_llm
+from ..services.alternative_plans import alternative_plans
+from ..services.timetable import full_program
 from ..services.amap_service import get_amap_service
 from ..services.trip_inspector import ReviewError, TripInspector, half_days, hotel_nights
 from ..models.schemas import TripRequest, TripPlan
 from ..services.travel_needs import (
-    INTENT_PROMPT, REVIEW_PROMPT, apply_revisions, audit, candidates, parse_intent, priorities, summary,
+    INTENT_PROMPT, REVIEW_PROMPT, RevisionNeeded, apply_revisions, audit, candidates, parse_intent, priorities, summary,
 )
+
+logger = logging.getLogger(__name__)
+
+
+class NoFeasiblePlan(Exception):
+    """约束冲突或所有可用地点组合均不可行。切勿将内部核查记录作为响应。"""
+
+
+def _retry_call(operation, checkpoint):
+    """临时服务异常或响应格式错误时，重试当前步骤，保留已核实的数据。"""
+    for attempt in range(3):
+        checkpoint()
+        try:
+            return operation()
+        except (RevisionNeeded, CancelledError):
+            raise
+        except Exception as error:
+            if attempt == 2:
+                raise
+            logger.warning("重新请求当前步骤 (%s)", type(error).__name__)
+
+
+def _draft_sources(request, rules, forecast, catalog, checkpoint, feedback, unavailable):
+    """None 表示按最新反馈调用规划 Agent。还可从不同区域生成有坐标依据的新行程。"""
+    # 先按反馈修正初稿。后续由可选区域和待处理的冲突驱动，不按三轮截断。
+    for _ in range(3):
+        yield None
+    checkpoint()
+    # 反复退回后扩充候选池，避免规划 Agent 在同一组地点之间循环。
+    if any(row.get("地点") for row in catalog):
+        existing = {row.get("地点") for row in catalog}
+        terms = ["博物馆", "美术馆", "科技馆", "城市公园", "特色商业街", "历史文化街区"]
+        extra = candidates(request, forecast, rules, None, extra_terms=terms)
+        catalog.extend(row for row in extra if row["地点"] not in existing)
+    addressed = set()
+    for alternative in alternative_plans(request, rules, forecast, catalog, unavailable):
+        checkpoint()
+        yield alternative
+        # 复核 Agent 发现自然语言条件遗漏时，先据此修正当前组合，再换区域。
+        problem = feedback[-1]["冲突"]
+        if feedback[-1]["需语义修正"] and problem not in addressed:
+            addressed.add(problem)
+            yield None
+    # 结合扩充后的候选池处理跨日调换。仍有新的可操作反馈时继续，
+    # 已经穷尽候选且同一冲突反复出现时，不能无休止消耗外部服务额度。
+    unused = {row.get("地点") for row in catalog}
+    while True:
+        yield None
+        latest = feedback[-1]
+        problem = latest["冲突"]
+        if not latest["需语义修正"] or problem in addressed:
+            break
+        # 以实际选中的地点判断是否还有新组合，避免同一意见换个说法就无限调用。
+        chosen = {a[0] for day in latest["相关路线"] for a in day["景点"]}
+        if not unused.intersection(chosen):
+            break
+        unused.difference_update(chosen)
+        addressed.add(problem)
+
 
 # ============ Agent提示词 ============
 
@@ -54,12 +118,22 @@ class MultiAgentTripPlanner:
         self.hotel_agent = SimpleAgent(name="酒店推荐专家", llm=self.llm, system_prompt=HOTEL_AGENT_PROMPT)
         self.reviewer_agent = SimpleAgent(name="最终行程复核", llm=self.llm, system_prompt=REVIEW_PROMPT)
 
-    def plan_trip(self, request: TripRequest, previous: TripPlan | None = None) -> TripPlan:
+    def plan_trip(self, request: TripRequest, previous: TripPlan | None = None, *,
+                  progress: Callable[[str], None] | None = None) -> TripPlan:
+        stage = "searching"
+
+        def checkpoint():
+            if progress:
+                progress(stage)
+
         request = apply_revisions(request)
-        try:
-            rules = parse_intent(self.intent_agent, request)
-        except (ValueError, TypeError, AttributeError) as error:
-            raise ReviewError("未能可靠解析附加要求，请明确要保留或排除的地点后重试") from error
+        rules = _retry_call(lambda: parse_intent(self.intent_agent, request), checkpoint)
+        if rules.min_places and rules.max_places and rules.min_places > rules.max_places:
+            raise NoFeasiblePlan()
+        halves = half_days(request)
+        min_meals = 3 * request.travel_days - 2 * len(halves)
+        if request.budget_limit and request.budget_limit < min_meals + hotel_nights(request.travel_days):
+            raise NoFeasiblePlan()
         try:
             forecast = [
                 item for item in get_amap_service().get_weather(request.city)
@@ -67,28 +141,60 @@ class MultiAgentTripPlanner:
             ]
         except (ValueError, KeyError, TypeError):
             forecast = []
+
+        def search():
+            rows = candidates(request, forecast, rules, previous)
+            if not rows:
+                raise ValueError("无同城候选")
+            return rows
+
+        catalog = _retry_call(search, checkpoint)
         weather = json.dumps([w.model_dump() for w in forecast], ensure_ascii=False) if forecast else "无匹配日期预报"
-        catalog = candidates(request, forecast, rules, previous)
-        if not catalog:
-            raise ReviewError("高德暂未返回可用的同城候选，请确认城市名或稍后重试")
-        query = self._build_planner_query(request, json.dumps(catalog, ensure_ascii=False), weather)
-        query += "\n提取的条件：" + rules.model_dump_json()
+        conditions = "\n提取的条件：" + rules.model_dump_json()
         if rules.min_places:
-            query += (f"\n每天至少安排{rules.min_places}处真实景点。尽量选择相距步行可达的景点，"
-                      "全天先留出三餐150分钟、酒店往返及景点间交通约120分钟，游览总长先控制在330分钟内。"
-                      "若只有半天，先留60分钟用餐和90分钟交通，游览总长先控制在150分钟内。"
-                      "步行街、广场等可选短停，避免多处大场馆塞在同一天。")
+            conditions += (f"\n每天至少安排{rules.min_places}处真实景点。尽量选择相距步行可达的景点，"
+                           "全天安排早上、下午和晚餐后夜游，先留出三餐150分钟、交通约120分钟，游览总长控制在约390分钟。"
+                           "若只有半天，先留60分钟用餐和90分钟交通，游览总长先控制在150分钟内。"
+                           "步行街、广场等可选短停，避免多处大场馆塞在同一天。")
         if previous:
-            query += "\n基于上版修改，未要求改变的项目尽量保留：" + json.dumps(summary(previous), ensure_ascii=False)
-            query += "\n按顺序追加的要求，以最新修改为准：" + json.dumps(request.revisions, ensure_ascii=False)
+            conditions += "\n基于上版修改，未要求改变的项目尽量保留：" + json.dumps(summary(previous), ensure_ascii=False)
+        if request.revisions:
+            conditions += "\n按顺序追加的要求，以最新修改为准：" + json.dumps(request.revisions, ensure_ascii=False)
         inspector = TripInspector()
-        correction = ""
-        for attempt in range(3):
+        feedback = []
+
+        def generate():
+            query = self._build_planner_query(request, json.dumps(catalog, ensure_ascii=False), weather)
+            if feedback:
+                query += ("\n以下是后台发现的冲突，请保留可行部分并逐项修正，返回完整行程。"
+                          "换掉不可用的可选地点，必去场馆闭馆时优先换日，天气恶劣时改用室内场馆。"
+                          "保持城市、日期、必去地点、景点数量、预算和其他明确要求。"
+                          + json.dumps(feedback[-4:], ensure_ascii=False))
+                if inspector.unavailable:
+                    query += "\n以下可选地点未能核实，请替换。必去地点仍要保留并重新核实：" + json.dumps(
+                        sorted(inspector.unavailable), ensure_ascii=False)
             self.planner_agent.clear_history()
-            response = self.planner_agent.run(query + correction, temperature=0.3, timeout=120)
-            print(f"🔎  行程检查员，第 {attempt+1} 次核验")
+            return self.planner_agent.run(query + conditions, temperature=0.3 if not feedback else 0.5,
+                                          response_format={"type": "json_object"}, timeout=120)
+
+        stage = "planning"
+        checkpoint()
+        for alternative in _draft_sources(request, rules, forecast, catalog, checkpoint, feedback, inspector.unavailable):
+            plan = None
+            semantic = False
             try:
-                plan = self._parse_response(response, request)
+                checkpoint()
+                if alternative is None:
+                    response = _retry_call(generate, checkpoint)
+                    stage = "checking"
+                    checkpoint()
+                    if not isinstance(response, str):
+                        raise ReviewError("需要完整的 JSON 行程")
+                    plan = self._parse_response(response, request)
+                else:
+                    plan = alternative
+                for index, day in enumerate(plan.days, 1):
+                    day.require_periods = index not in halves and full_program(request, rules)
                 plan.weather_info = forecast
                 plan.constraints = rules
                 plan.overall_suggestions = "。".join(filter(None, (
@@ -97,9 +203,11 @@ class MultiAgentTripPlanner:
                     "餐厅仅按店名与类别筛选，忌口和过敏原请向门店确认" if rules.avoid_food else "",
                 ))) + "。"
                 inspector.review(plan, request, self.hotel_agent)
-                audit(self.reviewer_agent, request, plan, previous)
-                if attempt:
-                    plan.adjustments.insert(0, f"检查员退回初稿并重新规划。原因是{reason}")
+                if plan.review_issues:
+                    raise ReviewError("。".join(plan.review_issues))
+                _retry_call(lambda: audit(self.reviewer_agent, request, plan, previous), checkpoint)
+                # 反馈只用于后续推理，不写入用户的行程、导出内容或浏览器缓存。
+                plan.adjustments.clear()
                 return plan
             except ValidationError as error:
                 fields = [".".join(map(str, item["loc"])) for item in error.errors()[:4]]
@@ -107,13 +215,16 @@ class MultiAgentTripPlanner:
             except json.JSONDecodeError:
                 reason = "请返回完整有效的 JSON"
             except ValueError as error:
+                semantic = isinstance(error, RevisionNeeded)
                 reason = str(error)
-            print(f"检查未通过：{reason}")
-            correction += f"\n第{attempt+1}次需要修正：{reason}。请据此重排，保持日期与城市。"
-            if "闭馆" in reason or "室内" in reason or "户外" in reason:
-                correction += "改用同城营业的其他室内场馆，不能把同一地点改名。"
+            feedback.append({"冲突": reason[:450], "需语义修正": semantic,
+                             "相关路线": summary(plan) if plan else []})
+            del feedback[:-4]
+            # 地图短时故障不可永久缓存为不可达。
+            inspector.legs = {k: v for k, v in inspector.legs.items() if v is not None}
+            logger.info("后台调整行程，已尝试 %d 个方案", len(feedback))
 
-        raise ReviewError(f"重新规划后仍未通过检查。{reason}。请调整预算或行程要求后重试")
+        raise NoFeasiblePlan()
 
     @staticmethod
     def _budget_hint(request: TripRequest) -> str:
@@ -145,19 +256,23 @@ class MultiAgentTripPlanner:
 
 **要求:**
 1. {self._budget_hint(request)}
-2. 半天的序号（从第1天起）为 {sorted(half_days(request))}。半天限300分钟，预留一顿正餐60分钟和酒店往返交通。半天如无指定数量，建议游览总时长不超过150分钟。
+2. 半天的序号（从第1天起）为 {sorted(half_days(request))}。半天游览、酒店往返交通与等待合计最多4小时，另安排一顿正餐60分钟。半天如无指定数量，建议游览总时长不超过150分钟。
 指定下午半天则13点出发，尽量先在首站附近午餐，若选择晚餐则在16:30以后，须在18点前回酒店。
 点名的馆舍使用场馆全名，不用内部展厅、出入口或分馆替代。
-其余全天限600分钟，早餐30分钟，午晚餐各60分钟。景点数量按真实时长决定，顺路短停可安排4个以上地点。
+全天09:00从酒店出发，最晚21:00回酒店。早餐30分钟，午晚餐各60分钟。除非用户明确限制景点数量或提前结束，
+早上、下午、晚上都必须安排当地有代表性的实际游览活动，至少三个独立游览点。把夜游列在最后，选择晚餐后18点仍开放的
+历史街区、特色步行街或夜间开放的场馆，建议60至90分钟。不能用餐饮、交通或空白等待代替活动。景点数量按真实时长决定，顺路短停可安排4个以上地点。
 亲子或有老人时预留宽松的参观和步行时间。不得通过压缩必要的参观时间凑数。只用可由高德核实的真名。
-有雨雪时最多一处户外。雷暴、大雨、暴雪和极端高温时仅选室内场馆。未知天气不要自行推断。
+雨雪天默认最多一处户外。小雨或阵雨时，若用户明确指定两处户外地点，可以各短停至多45分钟，保留两处。雷暴、大雨、暴雪和极端高温时仅选室内场馆。未知天气不要自行推断。
 每天均从同一家酒店出发，结束回到该酒店，首日和末日也必须包含往返时间。
 按地理位置分区，同一天的景点应相邻，不可重复。优先安排有代表性的景点，预算充裕时兼顾收费景区和免费公共空间。
 每个景点填当季成人普通票价，按实际进场参观计算，不能用外观或路过代替入场。仅免费开放或免费预约才可填0。
 未知不能填0，请改选票价明确的地点。餐费为合理的正整数。
 3. 为 {hotel_nights(request.travel_days)} 晚住宿与每天的酒店往返预留预算和时间，酒店由后续步骤确定。
 总体建议只写通用提示，不要复述费用、顺序或门店，检查员将调整这些内容。
-4. 考虑景点之间的距离和交通方式
+4. 结合用户的每个偏好和活动范围选取有地域特色的地标、历史街区、文博场馆或自然景观，优先地理上顺路的组合。
+泛地名要落实到区域内对应的可参观地标，必须使用地图全名。禁止推荐地铁站、公交车站、交通出入口、普通住宅、办公楼、
+一般道路、连锁店或景区附属设施凑数。普通商场仅限用户明确点名或要求购物时选择。
 5. 返回完整的 JSON，日期和天数与用户输入保持一致
 6. 每条景点只写一个可搜索的真实地点，优先选知名、开放且有实景照片的景点
 用户点名商圈时保留商圈名称及“商圈”后缀，只游览公共区域，购物消费另计。不要替换为其他景点、商店或车站。

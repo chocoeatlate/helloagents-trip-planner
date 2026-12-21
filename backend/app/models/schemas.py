@@ -114,6 +114,7 @@ class Attraction(BaseModel):
     weekly_hours: str = ""
     hours_source: str = ""
     hours_note: str = ""
+    visit_period: str = ""
     visit_start: str = ""
     visit_end: str = ""
     exposure: str = "未知"
@@ -196,7 +197,9 @@ class DayPlan(BaseModel):
     attractions: List[Attraction] = Field(default=[], description="景点列表")
     meals: List[Meal] = Field(default=[], description="餐饮列表")
     legs: list[TravelLeg] = Field(default_factory=list)
-    available_minutes: int = 600
+    available_minutes: int = 720
+    require_periods: bool = Field(False, exclude=True)
+    night_indoor: bool = Field(False, exclude=True)
     used_minutes: int = 0
     wait_minutes: int = 0
     meal_minutes: int = 0

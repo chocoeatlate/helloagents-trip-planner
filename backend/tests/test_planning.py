@@ -24,18 +24,19 @@ class ScheduleTests(InspectorFixture):
             self.assertGreaterEqual(day.meals[-1].start_time, "17:00")
             self.assertEqual(len(day.legs), 6)
             self.assertEqual(day.used_minutes, sum(l.minutes for l in day.legs) + 300 + 150 + day.wait_minutes)
-            self.assertLessEqual(day.used_minutes, 600)
+            self.assertLessEqual(day.used_minutes, 720)
             result = TripInspector().review(result)
 
     def test_when_time_is_short_keep_preferred_theme(self):
         plan, req = draft("ABC")
         req.half_days = [1]
         req.preferences = ["艺术"]
-        plan.days[0].attractions[0].poi_type = "美术馆"
+        inspector = TripInspector()
+        inspector.places["A"] = dict(location=location("A"), poi_id="A", poi_type="美术馆")
         plan.days[0].attractions[0].weekly_hours = "09:00-17:00"
         for a in plan.days[0].attractions:
             a.visit_duration = 90
-        day = TripInspector().review(plan, req).days[0]
+        day = inspector.review(plan, req).days[0]
         self.assertIn("A", [a.name for a in day.attractions])
 
     def test_three_short_stops_fit_afternoon(self):
@@ -99,7 +100,7 @@ class ScheduleTests(InspectorFixture):
         self.assertEqual(len(plan.review_issues), 3)
 
     def test_reviewer_can_force_second_draft(self):
-        plan, req = draft("AB")
+        plan, req = draft("ABC")
         req.travelers = ["情侣"]
         req.preferences = ["艺术"]
         agent = MultiAgentTripPlanner.__new__(MultiAgentTripPlanner)

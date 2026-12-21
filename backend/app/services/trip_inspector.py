@@ -10,14 +10,17 @@ from ..models.schemas import Budget, DayPlan, Hotel, TripPlan, TripRequest
 from .amap_service import get_amap_service, parse_amap_location
 from .attraction_photos import find_attraction_place, select_attraction_photos
 from .trip_routes import meters, travel_leg
-from .ticket_prices import check_ticket_prices
+from .ticket_prices import UncertainPrice, check_ticket_prices
 from .hotel_selection import proximity, recommend_hotels
 from .dining import attach_dining
 from .amap_service import weekly_hours
-from .timetable import MEAL_MINUTES, schedule, exposure, hours_for, weather_level, published_hours, needs_verified_hours
+from .timetable import (
+    FULL_DAY, HALF_DAY, MEAL_MINUTES, schedule, exposure, hours_for, weather_level,
+    published_hours, needs_verified_hours, light_rain, suitable_evening, full_program,
+)
 from .travel_needs import check_intent, name_key, thematic_coverage
+from .sight_filter import sight_score, transit_name
 
-FULL_DAY, HALF_DAY = 600, 300
 
 
 class ReviewError(ValueError):
@@ -42,11 +45,15 @@ def half_days(request: TripRequest) -> set[int]:
 
 
 def verified_place(city: str, name: str, include_photos: bool) -> dict:
+    if transit_name(name):
+        raise ReviewError(f"{name}为交通设施，请改选当地代表性游览点")
     poi = find_attraction_place(city, name)
     if not poi or not poi.get("id"):
         raise ReviewError(f"{name}未匹配到当地高德 POI")
     if re.search(r"暂停(?:开放|营业)|暂时闭馆|已关闭|永久关闭", poi.get("name", "")):
         raise ReviewError(f"高德显示{name}暂停开放")
+    if not sight_score(poi, area=bool(re.search(r"商圈[)）]?$", name.strip())), shopping=True):
+        raise ReviewError(f"{name}的高德分类不适合作为景点，请选择有游览价值的地标")
     location = parse_amap_location(poi.get("location"))
     if not location:
         raise ReviewError(f"{name}没有有效坐标")
@@ -127,6 +134,8 @@ def prepare_day(day: DayPlan, index: int, request: TripRequest | None, editing=F
         raise ReviewError(f"第{index+1}天请补全用餐与价格，全天须含早中晚餐")
     if len(types) != len(day.meals):
         raise ReviewError(f"第{index+1}天有重复餐次，请每个时段只预留一笔餐费")
+    # 餐饮只计正餐，模型额外列出的小吃不形成第四餐。
+    day.meals = [m for m in day.meals if m.type != "snack"]
     day.meals.sort(key=lambda m: ("breakfast", "lunch", "snack", "dinner").index(m.type))
     for meal in day.meals:
         # 旧版可能用选中门店的人均覆盖了费用，编辑时恢复原来的单餐预留。
@@ -188,19 +197,39 @@ def fit_budget(options: list[list[DayPlan]], hotel: Hotel, limit: int) -> list[D
 class TripInspector:
     def __init__(self):
         self.places = {}
+        self.unavailable = set()  # 仅供本次请求后续组合备选景点使用
         self.legs = {}
         self.required_ids = set()
+        self.minimum = 1
+        self.maximum = None
 
     def _verify(self, plan: TripPlan, editing: bool):
         names = list(dict.fromkeys(a.name for d in plan.days for a in d.attractions))
         pending = [name for name in names if name not in self.places]
+        failures = []
         with ThreadPoolExecutor(max_workers=4) as pool:
-            for name, details in zip(pending, pool.map(lambda n: verified_place(plan.city, n, not editing), pending)):
-                self.places[name] = details
+            lookups = {name: pool.submit(verified_place, plan.city, name, not editing) for name in pending}
+            for name, lookup in lookups.items():
+                try:
+                    self.places[name] = lookup.result()
+                    self.unavailable.discard(name)
+                except ReviewError as error:
+                    self.unavailable.add(name)
+                    failures.append(str(error))
+        if failures:
+            raise ReviewError("。".join(failures))
         seen = set()
         for day in plan.days:
             for i, item in enumerate(day.attractions):
                 details = self.places[item.name].copy()
+                if not editing and plan.original_request:
+                    req = plan.original_request
+                    kind = details.get("poi_type", "")
+                    if (re.search("购物服务;商场", kind) and not re.search("风景名胜|特色商业街", kind)
+                            and "购物" not in req.preferences
+                            and not any(k in text for text in [req.free_text_input or "", *req.revisions]
+                                        for k in [item.name, "购物", "逛商场"])):
+                        raise ReviewError(f"{item.name}是普通商场，请按用户偏好改选有当地特色的景点")
                 if details["poi_id"] in seen:
                     raise ReviewError(f"{item.name}与其他景点重复，请换一个景点")
                 seen.add(details["poi_id"])
@@ -212,6 +241,9 @@ class TripInspector:
                 else:
                     details["custom_address"] = False
                 verified = item.model_copy(update=details)
+                if (not editing and verified.category != "公共商圈" and verified.official_name
+                        and name_key(item.name) in name_key(verified.official_name)):
+                    verified.name = verified.official_name
                 official = published_hours(verified, day.date)
                 verified.hours_source = ""
                 if official:
@@ -262,8 +294,9 @@ class TripInspector:
 
     def _options(self, city, day, editing):
         items = day.attractions
-        minimum = max(1, sum(a.poi_id in self.required_ids for a in items))
-        sizes = [len(items)] if editing else range(len(items), minimum - 1, -1)
+        minimum = max(3 if day.require_periods else 1, self.minimum, sum(a.poi_id in self.required_ids for a in items))
+        maximum = min(len(items), self.maximum or len(items))
+        sizes = [len(items)] if editing else range(maximum, minimum - 1, -1)
         for size in sizes:
             feasible = False
             for group in self._groups(items, size):
@@ -271,13 +304,18 @@ class TripInspector:
                     continue
                 if not editing and sum(a.visit_duration for a in group) + sum(MEAL_MINUTES[m.type] for m in day.meals) > day.available_minutes:
                     continue
-                orders = [group] if day.hotel or editing else self._orders(group)
+                orders = [group] if editing else self._orders(group)
                 for order in orders:
+                    if not editing and day.require_periods and not suitable_evening(order[-1], day):
+                        continue
                     result = self._schedule(city, day, order)
                     if not result or not editing and (result.timing_issues or result.used_minutes > day.available_minutes):
                         continue
                     feasible = True
                     yield result
+                    # 优先采用已排好的顺序。酒店接驳使它不可行时，先换顺序再考虑删点。
+                    if day.hotel:
+                        break
             if feasible and not day.hotel:
                 break
 
@@ -287,6 +325,8 @@ class TripInspector:
             draft = day.model_copy(update=dict(hotel=None, economy_hotel=None))
             best = min(self._options(plan.city, draft, False), key=lambda d: order_key(d, plan.original_request), default=None)
             if not best:
+                if day.require_periods:
+                    raise ReviewError(f"第{day.day_index+1}天请重排早上、下午、晚上各一处或更多地标，末站须18点后开放且能按时回酒店")
                 raise ReviewError(f"第{day.day_index+1}天景点之间没有可行路线，请核实开放时间、缩短游览或替换地点")
             ordered.append(best)
         return plan.model_copy(update={"days": ordered})
@@ -354,8 +394,21 @@ class TripInspector:
         for i, day in enumerate(plan.days):
             meal_count = len(day.meals)
             prepare_day(day, i, context, editing)
-            if meal_count != len(day.meals):
+            if day.available_minutes == HALF_DAY:
+                day.require_periods = False
+            elif editing:
+                day.require_periods = (len(day.attractions) >= 3 and bool(context)
+                                       and full_program(context, plan.constraints))
+            if day.available_minutes == HALF_DAY and meal_count != len(day.meals):
                 plan.adjustments.append(f"第{i+1}天只有半天，按一顿正餐计算时间和费用")
+        if not editing:
+            self.minimum = plan.constraints.min_places or 1
+            self.maximum = plan.constraints.max_places
+            for day in plan.days:
+                if day.require_periods and len(day.attractions) < 3:
+                    raise ReviewError(f"第{day.day_index+1}天缺少游览时段，请为早上、下午和晚上各选真实游览地点")
+                if len(day.attractions) < self.minimum:
+                    raise ReviewError(f"第{day.day_index+1}天少于要求的{self.minimum}个地点")
         self._verify(plan, editing)
         self.required_ids = {a.poi_id for d in plan.days for a in d.attractions
                              if any(name_key(t) in name_key(a.name) or name_key(t) in name_key(a.official_name)
@@ -363,11 +416,15 @@ class TripInspector:
         for day in plan.days:
             w = next((w for w in plan.weather_info if w.date == day.date), None)
             severity = weather_level(w)
+            day.night_indoor = bool(w and weather_level(w.model_copy(update={
+                "day_weather": w.night_weather, "day_temp": w.night_temp
+            })) == 2)
             day.weather_note = "暂无当天高德预报，出行前请确认天气" if not w else f"高德日间预报 · {w.day_weather}"
             if severity:
                 day.weather_note += " · 优先室内，避开露天活动" if severity == 2 else " · 减少户外活动"
             unknown = [a.name for a in day.attractions if needs_verified_hours(a) and hours_for(a, day.date) is None]
             if unknown:
+                self.unavailable.update(unknown)
                 msg = f"{day.date} {'、'.join(unknown)}缺少可核实的开放时段，请选择其他场馆"
                 if not editing:
                     raise ReviewError(msg)
@@ -376,10 +433,21 @@ class TripInspector:
             if blocked and not editing:
                 raise ReviewError(f"{day.date} {'、'.join(blocked)}按常规开放时间闭馆，请换日或替换")
             outside = [a for a in day.attractions if a.exposure == "户外"]
+            short_pair = (light_rain(w) and len(outside) == 2
+                          and all(a.poi_id in self.required_ids for a in outside))
+            if short_pair:
+                # 两个点都由用户指定时，用总户外时长约束。只调整自动规划，不覆盖手动编辑。
+                if not editing:
+                    for a in outside:
+                        a.visit_duration = min(a.visit_duration, 45)
+                if sum(a.visit_duration for a in outside) <= 90:
+                    day.weather_note = f"高德日间预报 · {w.day_weather} · 两处指定户外地点合计不超过90分钟，建议携带雨具"
+                    continue
             if severity == 2 and any(a.exposure != "室内" for a in day.attractions):
                 msg = f"{day.date}预报{w.day_weather}，请改为有室内依据的场馆"
             elif severity == 1 and len(outside) > 1:
-                msg = f"{day.date}预报{w.day_weather}，请将户外景点减少至最多一处"
+                action = "请将两处指定户外地点缩短到合计90分钟以内" if short_pair else "请将户外景点减少至最多一处"
+                msg = f"{day.date}预报{w.day_weather}，{action}"
             else:
                 continue
             if not editing:
@@ -399,6 +467,9 @@ class TripInspector:
                 ):
                     raise ReviewError("行程缺少有效的酒店起点，请重新规划")
                 bases = [hotel]
+        except UncertainPrice as error:
+            self.unavailable.add(error.name)
+            raise ReviewError(str(error)) from None
         except ValueError as error:
             raise ReviewError(str(error)) from None
         selected = self._select_hotel(ordered, bases, editing)

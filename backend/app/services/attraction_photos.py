@@ -12,12 +12,14 @@ from .amap_service import nearby_places, parse_amap_location, search_amap_places
 from .photo_ranking import is_amap_image, is_museum, rank_amap_photos, rank_entrances, rank_unsplash_photos
 from .unsplash_service import get_unsplash_service
 from .trip_routes import meters
+from .sight_filter import sight_score, transit_name, transport_poi
 
 
 _aliases = {
     ("上海", "东方明珠"): "东方明珠广播电视塔",
     ("上海", "东方明珠塔"): "东方明珠广播电视塔",
     ("上海", "东方明珠电视塔"): "东方明珠广播电视塔",
+    ("上海", "徐家汇"): "徐家汇源",
     ("上海", "南京路"): "南京路步行街",
     ("上海", "南京东路步行街"): "南京路步行街",
     ("北京", "故宫"): "故宫博物院",
@@ -25,6 +27,7 @@ _aliases = {
     ("苏州", "虎丘"): "虎丘山风景区",
     ("成都", "大熊猫基地"): "成都大熊猫繁育研究基地",
     ("西安", "兵马俑"): "秦始皇兵马俑博物馆",
+    ("重庆", "李子坝"): "李子坝单轨穿楼观景平台",
     ("重庆", "李子坝轻轨穿楼观景平台"): "李子坝单轨穿楼观景平台",
     ("昆明", "石林"): "石林风景区",
     ("南京", "夫子庙与秦淮河"): "夫子庙秦淮风光带",
@@ -32,7 +35,7 @@ _aliases = {
     ("泉州", "开元寺"): "泉州大开元寺",
 }
 _ancillary = re.compile(r"地铁站|公交站|停车场|售票处|检票处|游客服务中心|游客中心|停车点|出入口|[东南西北]门$")
-_scenic_suffix = re.compile(r"(?:风景名胜区|风景区|景区)$")
+_scenic_suffix = re.compile(r"(?:风景名胜区|文化旅游区|风景区|旅游景区|景区)$")
 _specific_branch = re.compile(r"馆|校区|园区|院区|门店|店$")
 
 
@@ -69,6 +72,8 @@ def _match_score(poi: dict, city: str, name: str) -> int:
 
     wanted = _name_key(name, city)
     official = _name_key(candidate, city)
+    if transit_name(name) or not sight_score(poi, area=wanted.endswith("商圈"), shopping=True):
+        return 0
     # 同名小区、门店与交通站点无法代表商圈，先筛选地点类型再比较名称。
     if wanted.endswith("商圈"):
         area = wanted.removesuffix("商圈")
@@ -86,9 +91,15 @@ def _match_score(poi: dict, city: str, name: str) -> int:
         return 0
     if official == wanted:
         return 5
+    # 地图将部分场馆的通用名称放在全名括号中，如“上海市徐汇区图书馆(徐家汇书院)”。
+    if (len(wanted) >= 3 and "科教文化服务" in (poi.get("type") or "")
+            and unicodedata.normalize("NFKC", candidate).endswith(f"({name})")):
+        return 4
     if (len(wanted) >= 3 and wanted.endswith("祠") and official == wanted + "堂"
             and "风景名胜" in (poi.get("type") or "")):
         return 5
+    if len(wanted) >= 2 and official in (wanted+"步行街", wanted+"历史文化街区", wanted+"公园"):
+        return 3
     alias = poi.get("alias")
     if isinstance(alias, str) and wanted in {_name_key(item, city) for item in alias.split("|")}:
         return 4
@@ -127,7 +138,7 @@ def _place_photos(poi: dict) -> list[tuple[str, str]]:
 def _matching_places(city: str, name: str) -> list[tuple[int, dict]]:
     city = city.strip().removesuffix("市")
     name = unicodedata.normalize("NFKC", name).strip()
-    if not name:
+    if not name or transit_name(name):
         return []
     name = _aliases.get((city, _local_name(name, city)), name)
     area = re.sub(r"\(?商圈\)?$", "", name)
@@ -159,7 +170,10 @@ def _matching_places(city: str, name: str) -> list[tuple[int, dict]]:
             p = parse_amap_location(place.get("location"))
             distance = hypot(p.longitude - center[0], p.latitude - center[1]) if p else float("inf")
         scenic = "风景名胜" in (place.get("type") or "") and area == name
-        return score, scenic, -distance, bool(place.get("photos"))
+        # 同名湖泊、山体常指向湖心或山顶，优先使用可到访的景区记录。
+        quality = sight_score(place, area=area != name, shopping=True)
+        return (score >= 3 and scenic, score >= 3 and quality >= 3, score, quality,
+                -distance, bool(place.get("photos")))
 
     return sorted(found.values(), key=priority, reverse=True)
 
@@ -224,7 +238,7 @@ def _site_photos(city: str, primary: dict, seen: set[str]) -> tuple[tuple[str, s
     groups = []
     for row in rows:
         name = row.get("name") or ""
-        if (row.get("id") == primary["id"] or not same_city(row, city)
+        if (transport_poi(row) or row.get("id") == primary["id"] or not same_city(row, city)
                 or not (row.get("id") in site_ids or str(row.get("parent")) in site_ids)
                 or re.search("停车|餐厅|餐饮|咖啡|酒店|商店|厕所|办公|邮局|库房|研究所|暂停", name)):
             continue
@@ -260,7 +274,7 @@ def _unsplash_selection(city: str, official: str, query: str) -> PhotoSelection:
 def select_attraction_photos(city: str, name: str) -> PhotoSelection:
     city = city.strip().removesuffix("市")
     name = name.strip()
-    if not name:
+    if not name or transit_name(name):
         return PhotoSelection()
     matches = _matching_places(city, name)
     if not matches:
@@ -270,6 +284,11 @@ def select_attraction_photos(city: str, name: str) -> PhotoSelection:
     official = primary["name"]
     if name.endswith("商圈") and official != name:
         official = f"{name}（{official}附近）"
+    # 简称检索可能只给出一段步行街。按核实过的全名再查同址照片，不改变行程坐标。
+    if official != name and not name.endswith("商圈") and matches[0][0] >= 3:
+        additional = [(score, p) for score, p in _matching_places(city, official)
+                      if p.get("id") != primary.get("id") and score >= 4 and _close_place(primary, p)]
+        matches = [(5, primary), *additional, *matches[1:]]
     candidates = _amap_candidates(matches)
     featured, query = rank_amap_photos(city, official, candidates)
     # 场馆主记录经常只有特展和侧墙。即使高德有候选，也比较图库的完整正面照。
