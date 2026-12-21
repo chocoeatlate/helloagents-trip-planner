@@ -4,12 +4,14 @@ from typing import List, Optional
 from pydantic import BaseModel, Field, field_validator, model_validator
 from datetime import date
 from typing import Literal
+from .journey import JourneyInput
 
 
 # ============ 请求模型 ============
 
 class TripRequest(BaseModel):
     """旅行规划请求"""
+    journey: JourneyInput | None = None
     city: str = Field(..., description="目的地城市", example="北京")
     start_date: str = Field(..., description="开始日期 YYYY-MM-DD", example="2025-06-01")
     end_date: str = Field(..., description="结束日期 YYYY-MM-DD", example="2025-06-03")
@@ -163,7 +165,7 @@ class Hotel(BaseModel):
     distance: str = Field(default="", description="距离景点距离")
     center: Location | None = None
     type: str = Field(default="", description="酒店类型")
-    estimated_cost: int = Field(gt=0, description="预估费用(元/晚)")
+    estimated_cost: float | None = Field(ge=0, allow_inf_nan=False, description="每间每晚预算或用户报价")
 
 
 class TransitRide(BaseModel):
@@ -176,6 +178,7 @@ class TransitRide(BaseModel):
 
 
 class TravelLeg(BaseModel):
+    queried_at: str = ""
     origin: str
     destination: str
     mode: str
@@ -239,7 +242,7 @@ class WeatherInfo(BaseModel):
 class Budget(BaseModel):
     """预算信息"""
     total_attractions: int = Field(default=0, description="景点门票总费用")
-    total_hotels: int = Field(default=0, description="酒店总费用")
+    total_hotels: float = Field(default=0, description="酒店总费用")
     total_meals: int = Field(default=0, description="餐饮总费用")
     total_transportation: float = Field(default=0, description="交通总费用")
     total: float = Field(default=0, description="总费用")
@@ -260,6 +263,7 @@ class TripPlan(BaseModel):
     end_date: str = Field(..., description="结束日期")
     days: List[DayPlan] = Field(..., min_length=1, max_length=30, description="每日行程")
     budget_limit: int | None = Field(None, gt=0, le=10000000)
+    journey: dict | None = None
     hotel_nights: int = Field(default=0, description="实际计费晚数")
     original_request: TripRequest | None = None
     constraints: Constraints = Field(default_factory=Constraints)
@@ -272,6 +276,7 @@ class TripPlan(BaseModel):
 
 class ReplanRequest(BaseModel):
     plan: TripPlan
+    journey: JourneyInput | None = None
     changes: str = Field(min_length=1, max_length=1500)
     budget_limit: int | None = Field(None, gt=0, le=10000000)
 
@@ -302,6 +307,7 @@ class POISearchResponse(BaseModel):
 
 class RouteInfo(BaseModel):
     """路线信息"""
+    queried_at: str = ""
     rides: list[TransitRide] = Field(default_factory=list)
     walk_after_m: int = 0
     fare: float | None = None

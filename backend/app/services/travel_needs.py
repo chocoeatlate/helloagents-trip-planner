@@ -30,7 +30,7 @@ REVIEW_PROMPT = """你是独立行程复核智能体。核对原始需求和所�
 半天只安排一处有代表性的游览点和一餐也可通过，除非用户明确要求更多。直接比较扣除用餐后的时间和上限，不为凑数增加地点。
 住宿偏好仅参与排序，除非用户明确要求必须住某档次，否则不要仅因不同档次或用餐前等候而退回。
 核实景点符合用户偏好且具有当地特色，不把交通设施或普通住宅、写字楼当作游览点。全天默认早上、下午、晚上都有实际游览，明确限量或提前结束时优先遵从用户。
-逐日检查真实性和可达性。核对景点、酒店和推荐餐厅的高德名称、类别、坐标及来源；检查路线从酒店出发，能按实际顺序到达各景点并返回。
+跨城时以跨城全程时间线为准。交通日和退房日允许缩减或取消景点及餐次，无住宿时从实际抵达点开始。核对固定预订、接驳、行李处理、返程倒推截止和全团费用。用户确认安排只按用户提供的固定约束处理，不能声称已在运营方验票。时间与费用预留、标明待确认的酒店政策及未知价格允许保留。\n逐日检查真实性和可达性。核对景点、酒店和推荐餐厅的高德名称、类别、坐标及来源；仅普通游玩日要求酒店闭环，跨城首末日核对实际起止地点。用餐地点是附近区域，允许到景点附近先吃饭再开始游览。推荐门店的步行往返已包含在当餐时长，门店自选。
 查门票来源、开放时段、最晚入场、用餐时段和步行往返，识别错分馆、用商店代替景点、闭馆和公交站点缺失。
 照片只根据已通过的视觉校验标记核对，地图地点编号不能证明图像内容。天气必须对应行程日期。
 有公开依据的票价与预算预留分别解读。房价、余房、临时营业变动等只有预留或待确认标签时，不应认成已核实的预订结果。
@@ -81,10 +81,13 @@ def _explicit_count(inputs, days):
 
 def parse_intent(agent, request):
     inputs = [request.free_text_input or "", *request.revisions]
-    if not any(t.strip() for t in inputs):
+    if not request.journey and not any(t.strip() for t in inputs):
         return Constraints()
     agent.clear_history()
-    raw = agent.run(json.dumps({"天数": request.travel_days, "按先后顺序提出的要求": inputs}, ensure_ascii=False), temperature=0,
+    data = {"天数": request.travel_days, "按先后顺序提出的要求": inputs}
+    if request.journey:
+        data["已指定跨城条件"] = request.journey.model_dump(mode="json")
+    raw = agent.run(json.dumps(data, ensure_ascii=False), temperature=0,
                     response_format={"type": "json_object"}, timeout=45)
     obj = json.loads(raw)
     if not isinstance(obj, dict):
@@ -209,9 +212,11 @@ class RevisionNeeded(ValueError):
 
 
 def audit(agent, request, plan, previous):
-    facts = {"输入": request.model_dump(), "提取条件": plan.constraints.model_dump(),
+    facts = {"输入": request.model_dump(mode="json"), "提取条件": plan.constraints.model_dump(),
              "当前方案": summary(plan), "高德预报": [w.model_dump() for w in plan.weather_info],
              "人均费用": plan.budget.model_dump(), "上版": summary(previous) if previous else None}
+    if plan.journey:
+        facts["跨城全程"] = plan.journey
     agent.clear_history()
     verdict = json.loads(agent.run(json.dumps(facts, ensure_ascii=False), temperature=0,
                                    response_format={"type": "json_object"}, timeout=75))
@@ -257,7 +262,7 @@ def check_intent(plan):
         for meal in day.meals:
             if food_conflict(meal.name, rules.avoid_food):
                 plan.review_issues.append(f"{prefix}餐食{meal.name}与忌口冲突")
-        if rules.min_places and len(day.attractions) < rules.min_places:
+        if rules.min_places and len(day.attractions) < rules.min_places and (not plan.journey or day.available_minutes >= 180):
             plan.review_issues.append(f"{prefix}少于要求的{rules.min_places}个地点")
         if rules.max_places and len(day.attractions) > rules.max_places:
             plan.review_issues.append(f"{prefix}超过要求的{rules.max_places}个地点")

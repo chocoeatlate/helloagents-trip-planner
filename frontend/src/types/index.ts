@@ -62,7 +62,7 @@ export interface Meal {
   address?: string
   location?: Location
   description?: string
-  estimated_cost?: number
+  estimated_cost?: number | null
 }
 
 export interface Hotel {
@@ -75,7 +75,7 @@ export interface Hotel {
   rating: string
   distance: string
   type: string
-  estimated_cost?: number
+  estimated_cost?: number | null
 }
 
 export interface Budget {
@@ -96,6 +96,7 @@ export interface TransitRide {
 }
 
 export interface TravelLeg {
+  queried_at?: string
   rides: TransitRide[]
   walk_after_m: number
   reference_time: string
@@ -138,6 +139,7 @@ export interface WeatherInfo {
 }
 
 export interface TripPlan {
+  journey?: JourneyResult | null
   original_request?: TripFormData
   city: string
   start_date: string
@@ -153,6 +155,7 @@ export interface TripPlan {
 }
 
 export interface TripFormData {
+  journey?: JourneyInput | null
   city: string
   start_date: string
   end_date: string
@@ -173,3 +176,62 @@ export interface TripPlanResponse {
   data?: TripPlan
 }
 
+
+export type Direction = 'out' | 'back'
+export type Booking = {
+  mode: string, origin: string, destination: string, number: string, seat: string,
+  departure: string, arrival: string, fare?: number | null, booked: boolean, confirmed: boolean,
+  advance?: number | null, claim?: number | null
+}
+export interface JourneyInput {
+  origin: string
+  address: string
+  mode: string
+  priority: string
+  returning: boolean
+  allow_drive: boolean
+  no_stay: boolean
+  parking: string
+  people: number
+  guests: number
+  rooms: number
+  extras: number
+  leave: string | null
+  latest: string | null
+  back_after: string | null
+  back_by: string | null
+  from_station: string
+  to_station: string
+  from_code: string
+  to_code: string
+  out_id: string
+  back_id: string
+  outbound: Booking | null
+  inbound: Booking | null
+  stay: null | {
+    name: string, start: string, end: string, nightly?: number | null, checkin: string | null, checkout: string | null,
+    early_storage: boolean, late_storage: boolean, night_desk: boolean
+  }
+}
+export interface Service {
+  id: string, mode: string, number?: string, origin: string, destination: string, departure: string, arrival: string,
+  fare: number | null, seat?: string, source: string, checked: string, status: string, minutes: number, distance?: number,
+  fuel?: number, toll?: number | null, rest?: number, mapped_from?: string, mapped_to?: string,
+  from_point?: Location, to_point?: Location
+}
+export type SearchResults = Partial<Record<Direction, {services: Service[], messages: string[], drive: boolean, checked: string}>>
+export type Connection = {service: Service, start: string, end: string, point: {name: string, location: Location}}
+export interface JourneyResult {
+  out: Connection
+  back: Connection | null
+  notes: string[]
+  windows: {本地开始:string,本地截止:string,允许景点:boolean}[]
+  events: {start: string,end: string,title: string,basis: string,leg?: TravelLeg}[]
+  generated: string
+  checkin_day: string
+  checkout_day: string
+  costs: {
+    subtotal: number, per_person: number, unknown: string[], status: string,
+    lines: {label: string,group: number | null,each: number | null,basis: string}[]
+  }
+}

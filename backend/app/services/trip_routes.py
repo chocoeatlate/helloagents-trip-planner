@@ -1,5 +1,6 @@
 """按高德 POI 坐标查有方向的路线，每一段同时提供排序、时间校验和记账依据。"""
 
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from math import asin, ceil, cos, isfinite, radians, sin, sqrt
 from time import monotonic
@@ -17,10 +18,12 @@ def meters(a: Location, b: Location) -> float:
 @lru_cache(maxsize=2048)
 def _road(city: str, start: tuple, end: tuple, mode: str, time_bucket: int, date: str, at: str):
     # 方向不可互换。编辑或比较不同顺序时，复用同一时间窗口的高德响应。
-    return get_amap_service().route_between(
+    route = get_amap_service().route_between(
         Location(longitude=start[0], latitude=start[1]),
         Location(longitude=end[0], latitude=end[1]), city, city, mode, departure_date=date, departure_time=at,
     )
+    route.queried_at = datetime.now(timezone(timedelta(hours=8))).isoformat(timespec="minutes")
+    return route
 
 
 def travel_leg(city: str, left: Attraction | Hotel, right: Attraction | Hotel, transport: str, date: str = "",
@@ -70,6 +73,7 @@ def travel_leg(city: str, left: Attraction | Hotel, right: Attraction | Hotel, t
     return TravelLeg(origin=left.name, destination=right.name, mode=label,
                      distance_m=ceil(route.distance), minutes=ceil(route.duration / 60),
                      cost=cost, cost_basis=basis,
+                     queried_at=getattr(route, "queried_at", ""),
                      reference_time=at if date and method == "transit" else "",
                      rides=route.rides if method == "transit" else [],
                      walk_after_m=route.walk_after_m if method == "transit" else 0)

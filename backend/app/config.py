@@ -34,6 +34,8 @@ class Settings(BaseSettings):
 
     # 高德地图API配置
     amap_api_key: str = ""
+    juhe_train_key: str = ""
+    juhe_flight_key: str = ""
 
     # Unsplash API配置
     unsplash_access_key: str = ""

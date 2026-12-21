@@ -106,10 +106,14 @@ def verify_deliverable(plan: TripPlan) -> None:
     """在 Agent 复核前，确认行程有完整的地图和时间证据。"""
     for day in plan.days:
         hotel = day.hotel
-        if not hotel or not hotel.poi_id or not hotel.location or "住宿服务" not in hotel.poi_type:
-            raise ReviewError("缺少可定位的高德住宿记录")
+        if hotel or not plan.journey:
+            if not hotel or not hotel.poi_id or not hotel.location or "住宿服务" not in hotel.poi_type:
+                raise ReviewError("缺少可定位的高德住宿记录")
         stops = [hotel, *day.attractions, hotel]
-        if len(day.legs) != len(stops) - 1:
+        if plan.journey:
+            # 跨城首末日以实际枢纽为端点，由 verify_timeline 核对出发和抵达的各段。
+            stops = []
+        if not plan.journey and len(day.legs) != len(stops) - 1:
             raise ReviewError(f"{day.date}没有完整的酒店往返路线")
         for left, right, leg in zip(stops, stops[1:], day.legs):
             if (leg.origin != left.name or leg.destination != right.name
@@ -494,7 +498,7 @@ class TripInspector:
             else:
                 ordered = plan
                 hotel = plan.days[0].hotel
-                if not hotel or not hotel.location or not parse_amap_location(
+                if not hotel or hotel.estimated_cost is None or not hotel.location or not parse_amap_location(
                     f"{hotel.location.longitude},{hotel.location.latitude}"
                 ):
                     raise ReviewError("行程缺少有效的酒店起点，请重新规划")

@@ -160,7 +160,7 @@ def attach_dining(city: str, days: list[DayPlan], request=None, constraints=None
             index = 0 if meal.type == "breakfast" else last if meal.type == "dinner" else last // 2
             if meal.start_time:
                 index = meal.stop_index
-            stop = day.attractions[index]
+            stop = day.hotel if index < 0 else day.attractions[index]
             meal.area = stop.name
             meal.restaurants = restaurant_choices(city, stop.location, meal.type, meal.estimated_cost, used,
                                                   request, constraints, meal.start_time, meal.minutes, day.date)

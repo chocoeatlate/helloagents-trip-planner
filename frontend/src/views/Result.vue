@@ -37,10 +37,13 @@
       </a-space>
     </div>
 
-    <a-modal v-model:open="replanning" title="基于当前行程重新规划" ok-text="生成新版" cancel-text="取消"
+    <a-modal v-model:open="replanning" :width="draftJourney ? 820 : 540" title="基于当前行程重新规划" ok-text="生成新版" cancel-text="取消"
       :confirm-loading="regenerating" :closable="!regenerating" :mask-closable="!regenerating" :keyboard="!regenerating"
-      :cancel-button-props="{ disabled: regenerating }" :ok-button-props="{ disabled: !changes.trim() }" @ok="submitReplan">
+      :cancel-button-props="{ disabled: regenerating }" :ok-button-props="{ disabled: !changes.trim() && !draftJourney }" @ok="submitReplan">
       <p>保留原城市、日期和出行条件，结合已保存的手动修改与追加要求重排。新版生成后可恢复上一版。</p>
+      <fieldset v-if="draftJourney && tripPlan?.original_request" :disabled="regenerating">
+        <JourneyFields v-model="draftJourney" :form="tripPlan.original_request" />
+      </fieldset>
       <label for="changes">希望怎样调整</label>
       <a-textarea id="changes" v-model:value="changes" :disabled="regenerating" :maxlength="1500"
         placeholder="例如保留博物馆，去掉步行街，换成更适合孩子的室内活动" :rows="4" />
@@ -80,7 +83,7 @@
 
       <!-- 主内容区 -->
       <div class="main-content">
-        <a-alert v-if="!tripPlan.hotel_nights" type="warning" show-icon
+        <a-alert v-if="!tripPlan.journey && !tripPlan.hotel_nights" type="warning" show-icon
           message="这是旧版行程，未包含完整酒店往返和乘车明细。请返回首页重新规划以更新费用。" />
         <!-- 顶部信息区:左侧概览+预算,右侧地图 -->
         <div class="top-info-section">
@@ -89,12 +92,17 @@
             <!-- 行程概览 -->
             <a-card id="overview" :title="`${tripPlan.city}旅行计划`" :bordered="false" class="overview-card">
               <div class="overview-content">
+                <div v-if="tripPlan.journey" class="info-item">
+                  <span class="info-label">跨城出行</span>
+                  <span class="info-value">{{ tripPlan.original_request?.journey?.origin }} → {{ tripPlan.city }} · {{ tripPlan.journey.out.service.mode }}{{ tripPlan.journey.back ? ' · 含返程' : ' · 单程' }}</span>
+                  <span class="cost-note">在“重新规划”中可更换交通或酒店</span>
+                </div>
                 <div class="cost-note" v-if="tripPlan.original_request?.travelers?.length">同行 · {{ tripPlan.original_request.travelers.join('、') }}</div>
                 <div class="info-item">
                   <span class="info-label">📅 日期:</span>
                   <span class="info-value">{{ tripPlan.start_date }} 至 {{ tripPlan.end_date }}</span>
                 </div>
-                <div v-if="tripPlan.hotel_nights && tripPlan.days[0]?.hotel" class="info-item">
+                <div v-if="!tripPlan.journey && tripPlan.hotel_nights && tripPlan.days[0]?.hotel" class="info-item">
                   <span class="info-label">🏨 每日出发与返回</span>
                   <span class="info-value">{{ tripPlan.days[0].hotel.name }}</span>
                   <span class="cost-note">{{ tripPlan.days[0].hotel.address }}</span>
@@ -108,18 +116,18 @@
             </a-card>
 
             <!-- 预算明细 -->
-            <a-card id="budget" v-if="tripPlan.budget" title="💰 人均预算明细" :bordered="false" class="budget-card">
+            <a-card id="budget" v-if="!tripPlan.journey && tripPlan.budget" title="💰 人均预算明细" :bordered="false" class="budget-card">
               <div v-if="checking || reviewError" class="review-state">{{ checking ? '正在更新费用…' : '费用暂未更新' }}</div>
               <template v-else>
                 <div class="budget-grid">
                   <div class="budget-item">
                     <div class="budget-label">景点门票</div>
-                    <div class="budget-value">{{ tripPlan.budget.total_attractions ? '¥' + tripPlan.budget.total_attractions : tripPlan.hotel_nights ? '预计免票' : '待核实' }}</div>
+                    <div class="budget-value">{{ tripPlan.budget.total_attractions ? '¥' + tripPlan.budget.total_attractions : pendingTickets.length ? '待核价' : '¥0' }}</div>
                   </div>
                   <div class="budget-item">
                     <div class="budget-label">酒店住宿</div>
                     <div class="budget-value">{{ tripPlan.budget.total_hotels ? '¥' + tripPlan.budget.total_hotels : '未计住宿' }}</div>
-                    <div class="cost-note" v-if="tripPlan.hotel_nights && tripPlan.days[0]?.hotel">
+                    <div class="cost-note" v-if="!tripPlan.journey && tripPlan.hotel_nights && tripPlan.days[0]?.hotel">
                       ¥{{ tripPlan.days[0].hotel.estimated_cost }} × {{ tripPlan.hotel_nights }} 晚
                     </div>
                   </div>
@@ -133,13 +141,15 @@
                   </div>
                 </div>
                 <div class="budget-total">
-                  <span class="total-label">预估总费用</span>
+                  <span class="total-label">{{ pendingTickets.length ? '已知及预留小计' : '预估总费用' }}</span>
                   <span class="total-value">¥{{ tripPlan.budget.total }}</span>
                 </div>
                 <div v-if="tripPlan.budget_limit" class="limit-row" :class="{ excess: tripPlan.budget.total > tripPlan.budget_limit }">
                   <span>上限 ¥{{ tripPlan.budget_limit }}</span>
-                  <strong>{{ tripPlan.budget.total > tripPlan.budget_limit ? '超出' : '剩余' }} ¥{{ money(Math.abs(tripPlan.budget_limit - tripPlan.budget.total)) }}</strong>
+                  <strong v-if="pendingTickets.length && tripPlan.budget.total <= tripPlan.budget_limit">预算待确认</strong>
+                  <strong v-else>{{ tripPlan.budget.total > tripPlan.budget_limit ? '超出' : '剩余' }} ¥{{ money(Math.abs(tripPlan.budget_limit - tripPlan.budget.total)) }}</strong>
                 </div>
+                <div v-if="pendingTickets.length" class="cost-note">实际票价待核实 · {{ pendingTickets.join("、") }}。小计仅含有依据的价格和正数预留。</div>
                 <div class="cost-note">住宿按一人一间或一个床位计。交通含景点间和住宿接驳，不含往返目的地、停车费。价格均为预估。</div>
               </template>
             </a-card>
@@ -160,10 +170,11 @@
           <template v-else>请调整本次编辑后再保存，或取消编辑并重新规划。</template>
         </div>
 
+        <JourneyResult v-if="tripPlan.journey && !checking && !reviewError" :plan="tripPlan" />
         <!-- 每日行程:可折叠 -->
         <a-card title="📅 每日行程" :bordered="false" class="days-card">
           <a-collapse v-model:activeKey="activeDays" accordion>
-            <a-collapse-panel
+            <a-collapse-panel :force-render="true"
               v-for="(day, index) in tripPlan.days"
               :key="index"
               :id="`day-${index}`"
@@ -172,7 +183,8 @@
                 <div class="day-header">
                   <span class="day-title">第{{ day.day_index + 1 }}天</span>
                   <span v-if="day.available_minutes && !checking && !reviewError" :class="{excess: day.used_minutes > day.available_minutes}">
-                    <template v-if="day.available_minutes === 300">半天 · 游览、交通及等候 {{ duration(day.used_minutes - (day.meal_minutes || 60)) }} / 4 小时 · 另含一餐</template>
+                    <template v-if="tripPlan.journey">本地安排 {{ duration(day.used_minutes) }} / 可用 {{ duration(day.available_minutes) }}</template>
+                    <template v-else-if="day.available_minutes === 300">半天 · 游览、交通及等候 {{ duration(day.used_minutes - (day.meal_minutes || 60)) }} / 4 小时 · 另含一餐</template>
                     <template v-else>全天 · {{ duration(day.used_minutes) }} / {{ day.available_minutes / 60 }} 小时</template>
                   </span>
                   <span class="day-date">{{ day.date }}</span>
@@ -203,7 +215,7 @@
                 </div>
               </div>
 
-              <template v-if="day.legs">
+              <template v-if="day.legs && (!tripPlan.journey || day.legs.length || day.attractions.length)">
                 <a-divider orientation="left">🧭 路程与交通费</a-divider>
                 <div v-if="checking || reviewError" class="review-state">{{ checking ? '正在更新各段路程…' : '路线暂未更新' }}</div>
                 <div v-else class="leg-list">
@@ -229,19 +241,20 @@
                         <div class="walk" v-if="leg.walk_after_m">下车后步行 {{ distance(leg.walk_after_m) }} 到达</div>
                       </div>
                     </div>
-                    <strong>¥{{ leg.cost }}</strong>
+                    <strong>¥{{ leg.cost }}{{ tripPlan.journey ? leg.mode === '自驾' ? '/车' : '/人' : '' }}</strong>
                   </div>
-                  <div v-if="!day.legs.length" class="cost-note">当天只有一站，无站间交通费。</div>
+                  <div v-if="!tripPlan.journey && !day.legs.length" class="cost-note">当天只有一站，无站间交通费。</div>
                   <div class="leg-totals">
-                    <span>交通费 ¥{{ money(day.legs.reduce((sum, leg) => sum + leg.cost, 0)) }}</span>
+                    <span v-if="tripPlan.journey">全团路段合计 ¥{{ money(day.legs.reduce((sum, leg) => sum + leg.cost * (leg.mode === '自驾' ? 1 : (tripPlan?.original_request?.journey?.people || 1)), 0)) }}</span>
+                    <span v-else>交通费 ¥{{ money(day.legs.reduce((sum, leg) => sum + leg.cost, 0)) }}</span>
                     <span>景点门票 {{ ticketTotal(day) }}</span>
                   </div>
                 </div>
               </template>
 
               <!-- 景点安排 -->
-              <a-divider orientation="left">🎯 景点安排</a-divider>
-              <a-list
+              <a-divider v-if="day.attractions.length" orientation="left">🎯 景点安排</a-divider>
+              <a-list v-if="day.attractions.length"
                 :data-source="day.attractions"
                 :grid="{ gutter: 16, column: 2 }"
               >
@@ -342,7 +355,7 @@
               </a-list>
 
               <!-- 酒店推荐 -->
-              <a-divider v-if="day.hotel" orientation="left">🏨 每日往返酒店</a-divider>
+              <a-divider v-if="day.hotel" orientation="left">🏨 {{ tripPlan.journey ? '本次住宿' : '每日往返酒店' }}</a-divider>
               <a-card v-if="day.hotel" size="small" class="hotel-card">
                 <template #title>
                   <span class="hotel-title">{{ day.hotel.name }}</span>
@@ -354,15 +367,15 @@
                     <a :href="'https://uri.amap.com/marker?position=' + day.hotel.location.longitude + ',' + day.hotel.location.latitude + '&name=' + encodeURIComponent(day.hotel.name)"
                         target="_blank" rel="noopener noreferrer">在高德查看 ↗</a>
                   </a-descriptions-item>
-                  <a-descriptions-item label="预订">实际房价和余房待向门店确认</a-descriptions-item>
-                  <a-descriptions-item label="人均每晚预估">¥{{ day.hotel.estimated_cost }}</a-descriptions-item>
+                  <a-descriptions-item label="预订">{{ tripPlan.original_request?.journey?.stay ? '用户已订，以订单为准' : '实际房价和余房待向门店确认' }}</a-descriptions-item>
+                  <a-descriptions-item :label="tripPlan.journey ? '每间每晚' : '人均每晚预估'">{{ day.hotel.estimated_cost == null ? '待核价' : '¥' + day.hotel.estimated_cost }}</a-descriptions-item>
                   <a-descriptions-item v-if="day.hotel.rating" label="评分">{{ day.hotel.rating }}⭐</a-descriptions-item>
                   <a-descriptions-item v-if="day.hotel.distance && !checking && !reviewError" label="选址参考" :span="2">{{ day.hotel.distance }}</a-descriptions-item>
                 </a-descriptions>
               </a-card>
 
               <!-- 餐饮安排 -->
-              <a-divider orientation="left">🍽️ 用餐推荐</a-divider>
+              <a-divider v-if="day.meals.length" orientation="left">🍽️ 用餐推荐</a-divider>
               <div v-if="checking || reviewError" class="review-state">{{ checking ? '正在查询附近餐厅…' : '用餐建议暂未更新' }}</div>
               <template v-else>
                 <section v-for="(meal, index) in day.meals" :key="index" class="meal-block">
@@ -445,7 +458,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { DownOutlined } from '@ant-design/icons-vue'
@@ -453,7 +466,10 @@ import AMapLoader from '@amap/amap-jsapi-loader'
 import html2canvas from 'html2canvas'
 import jsPDF from 'jspdf'
 import { getAttractionPhotos, reviewTrip, replanTrip } from '@/services/api'
-import type { DayPlan, PhotoCredit, TripPlan } from '@/types'
+import JourneyFields from './JourneyFields.vue'
+import JourneyResult from './JourneyResult.vue'
+import { cleanJourney } from '@/journey'
+import type { DayPlan, JourneyInput, PhotoCredit, TripPlan } from '@/types'
 
 const router = useRouter()
 const tripPlan = ref<TripPlan | null>(null)
@@ -468,7 +484,10 @@ const replanStatus = ref('')
 const replanProgress = ref(0)
 let activeReplan: AbortController | undefined
 
+const draftJourney = ref<JourneyInput>()
 const openReplan = () => {
+  const j = tripPlan.value?.original_request?.journey
+  draftJourney.value = j ? cleanJourney(j) : undefined
   changes.value = ''
   newBudget.value = tripPlan.value?.budget_limit ?? null
   replanError.value = ''
@@ -492,7 +511,7 @@ const replacePlan = async (updated: TripPlan) => {
 
 const submitReplan = async () => {
   const current = tripPlan.value
-  if (!current || regenerating.value || !changes.value.trim()) return
+  if (!current || regenerating.value || (!changes.value.trim() && !draftJourney.value)) return
   const controller = new AbortController()
   activeReplan = controller
   replanProgress.value = 0
@@ -500,10 +519,10 @@ const submitReplan = async () => {
   regenerating.value = true
   replanError.value = ''
   try {
-    const updated = await replanTrip(current, changes.value.trim(), newBudget.value, (percent, text) => {
+    const updated = await replanTrip(current, changes.value.trim() || '按表单更新交通与住宿，保留其他需求', newBudget.value, (percent, text) => {
       replanProgress.value = percent
       replanStatus.value = text
-    }, controller.signal)
+    }, controller.signal, draftJourney.value ? cleanJourney(draftJourney.value) : undefined)
     if (controller.signal.aborted || tripPlan.value !== current) return
     previousPlan.value = current
     await replacePlan(updated)
@@ -565,6 +584,8 @@ const toggleEditMode = () => {
 const checking = ref(false)
 const reviewError = ref('')
 const money = (amount: number) => Number(amount.toFixed(2))
+const pendingTickets = computed(() => tripPlan.value?.days.flatMap(d => d.attractions)
+  .filter(a => !a.ticket_source && a.category !== '公共商圈').map(a => a.name) || [])
 const ticketTotal = (day: DayPlan) => {
   const total = day.attractions.reduce((sum, a) => sum + (a.ticket_price ?? 0), 0)
   return total ? '¥' + total : day.attractions.every(a => a.ticket_source || a.category === '公共商圈') ? '¥0' : '票价待核实'
@@ -587,7 +608,7 @@ const timeBreakdown = (day: DayPlan) => {
 const mealArea = (day: DayPlan, type: string) => {
   const last = day.attractions.length - 1
   const index = type === 'breakfast' ? 0 : type === 'dinner' ? last : Math.floor(last / 2)
-  return day.attractions[index].name
+  return day.attractions[index]?.name || day.hotel?.name || day.legs[0]?.origin || "附近"
 }
 const distance = (meters: number) => meters < 1000 ? meters + ' 米' : (meters / 1000).toFixed(1) + ' 公里'
 
@@ -615,6 +636,9 @@ const scheduleReview = () => {
     try {
       const updated = await reviewTrip(plan)
       if (version !== revision) return
+      plan.overall_suggestions = updated.overall_suggestions
+      plan.journey = updated.journey
+      plan.weather_info = updated.weather_info
       plan.budget = updated.budget
       plan.hotel_nights = updated.hotel_nights
       plan.review_issues = updated.review_issues
@@ -679,7 +703,7 @@ const deleteAttraction = (dayIndex: number, attrIndex: number) => {
   if (!tripPlan.value) return
 
   const day = tripPlan.value.days[dayIndex]
-  if (day.attractions.length <= 1) {
+  if (day.attractions.length <= 1 && !tripPlan.value.journey) {
     message.warning('每天至少需要保留一个景点')
     return
   }
@@ -748,6 +772,15 @@ const handleImageError = (name: string, event: Event) => {
   }
 }
 
+const mapImage = (canvas: HTMLCanvasElement) => {
+  try {
+    return canvas.toDataURL('image/png')
+  } catch {
+    message.warning('浏览器限制地图截图，将导出其余内容。')
+    return ''
+  }
+}
+
 // 导出为图片
 const exportAsImage = async () => {
   try {
@@ -766,15 +799,19 @@ const exportAsImage = async () => {
 
     // 复制所有内容
     exportContainer.innerHTML = element.innerHTML
+    exportContainer.querySelectorAll<HTMLElement>('.ant-collapse-content').forEach(panel => {
+      panel.classList.remove('ant-collapse-content-hidden')
+      panel.style.display = 'block'
+    })
 
     // 处理地图截图
     const mapContainer = document.getElementById('amap-container')
     if (mapContainer && map) {
       const mapCanvas = mapContainer.querySelector('canvas')
       if (mapCanvas) {
-        const mapSnapshot = mapCanvas.toDataURL('image/png')
+        const mapSnapshot = mapImage(mapCanvas)
         const exportMapContainer = exportContainer.querySelector('#amap-container')
-        if (exportMapContainer) {
+        if (exportMapContainer && mapSnapshot) {
           exportMapContainer.innerHTML = `<img src="${mapSnapshot}" style="width:100%;height:100%;object-fit:cover;" />`
         }
       }
@@ -863,14 +900,12 @@ const exportAsImage = async () => {
 
     const canvas = await html2canvas(exportContainer, {
       backgroundColor: '#f5f7fa',
-      scale: 2,
+      scale: Math.min(2, 30000 / Math.max(1, exportContainer.scrollHeight)),
       logging: false,
       useCORS: true,
-      allowTaint: true
-    })
-
-    // 移除容器
-    document.body.removeChild(exportContainer)
+      allowTaint: false,
+      imageTimeout: 8000
+    }).finally(() => exportContainer.remove())
 
     // 转换为图片并下载
     const link = document.createElement('a')
@@ -903,15 +938,19 @@ const exportAsPDF = async () => {
 
     // 复制所有内容
     exportContainer.innerHTML = element.innerHTML
+    exportContainer.querySelectorAll<HTMLElement>('.ant-collapse-content').forEach(panel => {
+      panel.classList.remove('ant-collapse-content-hidden')
+      panel.style.display = 'block'
+    })
 
     // 处理地图截图
     const mapContainer = document.getElementById('amap-container')
     if (mapContainer && map) {
       const mapCanvas = mapContainer.querySelector('canvas')
       if (mapCanvas) {
-        const mapSnapshot = mapCanvas.toDataURL('image/png')
+        const mapSnapshot = mapImage(mapCanvas)
         const exportMapContainer = exportContainer.querySelector('#amap-container')
-        if (exportMapContainer) {
+        if (exportMapContainer && mapSnapshot) {
           exportMapContainer.innerHTML = `<img src="${mapSnapshot}" style="width:100%;height:100%;object-fit:cover;" />`
         }
       }
@@ -1000,37 +1039,25 @@ const exportAsPDF = async () => {
 
     const canvas = await html2canvas(exportContainer, {
       backgroundColor: '#f5f7fa',
-      scale: 2,
+      scale: Math.min(2, 30000 / Math.max(1, exportContainer.scrollHeight)),
       logging: false,
       useCORS: true,
-      allowTaint: true
-    })
+      allowTaint: false,
+      imageTimeout: 8000
+    }).finally(() => exportContainer.remove())
 
-    // 移除容器
-    document.body.removeChild(exportContainer)
-
-    const imgData = canvas.toDataURL('image/png')
-    const pdf = new jsPDF({
-      orientation: 'portrait',
-      unit: 'mm',
-      format: 'a4'
-    })
-
-    const imgWidth = 210 // A4宽度(mm)
-    const imgHeight = (canvas.height * imgWidth) / canvas.width
-
-    // 如果内容高度超过一页,分页处理
-    let heightLeft = imgHeight
-    let position = 0
-
-    pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight)
-    heightLeft -= 297 // A4高度
-
-    while (heightLeft > 0) {
-      position = heightLeft - imgHeight
-      pdf.addPage()
-      pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight)
-      heightLeft -= 297
+    // 逐页编码，避免每一页重复嵌入整幅长图。
+    const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true })
+    const page = document.createElement('canvas')
+    page.width = canvas.width
+    const height = Math.floor(canvas.width * 281 / 194)
+    for (let top = 0; top < canvas.height; top += height) {
+      if (top) pdf.addPage()
+      page.height = Math.min(height, canvas.height - top)
+      const ctx = page.getContext('2d')
+      if (!ctx) throw new Error('无法生成导出页面')
+      ctx.drawImage(canvas, 0, top, canvas.width, page.height, 0, 0, page.width, page.height)
+      pdf.addImage(page.toDataURL('image/jpeg', 0.9), 'JPEG', 8, 8, 194, page.height * 194 / page.width)
     }
 
     pdf.save(`旅行计划_${tripPlan.value?.city}_${new Date().getTime()}.pdf`)
@@ -1126,7 +1153,15 @@ const addAttractionMarkers = (AMap: any) => {
   })
 
   // 添加标记到地图
-  map.add(markers)
+  const cross = tripPlan.value.journey
+  const hubs = [cross?.out, cross?.back].flatMap(item =>
+    item && !item.service.distance ? [item.point] : [])
+  if (cross?.out.service.distance && !tripPlan.value.hotel_nights) hubs.push(cross.out.point)
+  for (const {name, location} of new Map(hubs.map(h => [h.name, h])).values()) {
+    markers.push(new AMap.Marker({position: [location.longitude, location.latitude], title: name,
+      label: {content: '跨城接驳', offset: new AMap.Pixel(0, -30)}}))
+  }
+  if (markers.length) map.add(markers)
 
   const hotels = new Set<string>()
   for (const { hotel } of tripPlan.value.days) {
@@ -1135,14 +1170,14 @@ const addAttractionMarkers = (AMap: any) => {
     const marker = new AMap.Marker({
       position: [hotel.location.longitude, hotel.location.latitude],
       title: hotel.name,
-      label: { content: '酒店 · 起终点', offset: new AMap.Pixel(0, -30) }
+      label: { content: cross ? '酒店' : '酒店 · 起终点', offset: new AMap.Pixel(0, -30) }
     })
     markers.push(marker)
     map.add(marker)
   }
 
   // 自动调整视野以包含所有标记
-  if (allAttractions.length > 0) {
+  if (markers.length > 0) {
     map.setFitView(markers)
   }
 
@@ -1151,7 +1186,19 @@ const addAttractionMarkers = (AMap: any) => {
   const days = tripPlan.value.days
   days.forEach((day, i) => {
     const origin = tripPlan.value?.hotel_nights ? day.hotel : days[i - 1]?.hotel
-    const stops = [origin, ...day.attractions, day.hotel]
+    const points = [...hubs, day.hotel, ...day.attractions, cross?.out.point, cross?.back?.point]
+    const stops: ({name:string, location?: {longitude:number, latitude:number} | null} | undefined | null)[] = cross
+      ? [...day.legs.map(leg => leg.origin), day.legs[day.legs.length - 1]?.destination].map(name => points.find(p => p?.name === name))
+      : [origin, ...day.attractions, day.hotel]
+    if (cross) {
+      if (cross.out.service.mode !== '自驾' && day.hotel && day.date === cross.out.end.slice(0, 10)) {
+        stops.unshift(cross.out.point, day.hotel)
+      }
+      if (cross.back && day.hotel && cross.back.service.mode !== '自驾' && day.date === cross.checkout_day
+          && day.legs[day.legs.length - 1]?.destination !== cross.back.point.name) {
+        stops.push(day.hotel, cross.back.point)
+      }
+    }
     const path = stops.flatMap(stop => stop?.location
       ? [[stop.location.longitude, stop.location.latitude]] : [])
     if (path.length < 2) return

@@ -1,5 +1,5 @@
 import axios from 'axios'
-import type { PhotoCredit, TripFormData, TripPlan, TripPlanResponse } from '@/types'
+import type { JourneyInput, SearchResults, PhotoCredit, TripFormData, TripPlan, TripPlanResponse } from '@/types'
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'
 
@@ -57,7 +57,8 @@ async function streamPlan(
   }).catch(() => { throw new Error(unavailable) })
 
   if (!response.ok || !response.body) {
-    throw new Error(response.status === 422 ? '请确认旅行日期和输入内容。' : unavailable)
+    const data = await response.json().catch(() => null)
+    throw new Error(response.status === 422 ? inputError(data?.detail) : unavailable)
   }
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
@@ -98,8 +99,8 @@ export function generateTripPlan(form: TripFormData, onProgress: ProgressHandler
 }
 
 export function replanTrip(plan: TripPlan, changes: string, budget: number | null,
-                           onProgress: ProgressHandler, signal: AbortSignal) {
-  return streamPlan('replan', { plan, changes, budget_limit: budget }, onProgress, signal)
+                           onProgress: ProgressHandler, signal: AbortSignal, journey?: JourneyInput) {
+  return streamPlan('replan', { plan, changes, budget_limit: budget, journey }, onProgress, signal)
 }
 
 /**
@@ -117,7 +118,7 @@ export async function healthCheck(): Promise<any> {
 
 export async function reviewTrip(plan: TripPlan): Promise<TripPlan> {
   try {
-    const { data } = await apiClient.post<TripPlanResponse>('/api/trip/review', plan)
+    const { data } = await apiClient.post<TripPlanResponse>('/api/trip/review', plan, {timeout: plan.journey ? 300000 : 120000})
     if (!data.data) throw new Error(data.message)
     return data.data
   } catch (error: any) {
@@ -131,4 +132,21 @@ export default apiClient
 export async function getAttractionPhotos(city: string, name: string): Promise<{ photos: string[], credit?: PhotoCredit }> {
   const { data } = await apiClient.get('/api/poi/photo', { params: { city, name } })
   return { photos: data.data?.photo_urls ?? [], credit: data.data?.credit ?? undefined }
+}
+
+function inputError(detail: any): string {
+  if (typeof detail === 'string') return detail
+  const first = detail?.[0]
+  if (first?.loc?.includes('confirmed')) return '请核对已填的班次日期、时刻和直达信息，并勾选确认。'
+  if (first?.loc?.includes('journey') && first.loc.includes('origin')) return '请填写完整的出发城市和出发站或机场名称。'
+  if (first?.msg?.startsWith('Value error, ')) return first.msg.slice(13)
+  return '请检查日期、人数和预订信息，填写完整后再试。'
+}
+
+export async function transportOptions(form: TripFormData) {
+  try {
+    return (await apiClient.post<SearchResults>('/api/trip/transport', form)).data
+  } catch (err: any) {
+    throw new Error(inputError(err.response?.data?.detail))
+  }
 }

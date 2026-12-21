@@ -16,6 +16,7 @@ from ...models.schemas import (
 )
 from ...agents.trip_planner_agent import NoFeasiblePlan, get_trip_planner_agent
 from ...services.trip_inspector import ReviewError, TripInspector
+from ...services.intercity import JourneyError, options
 
 router = APIRouter(prefix="/trip", tags=["旅行规划"])
 _planner_lock = Lock()
@@ -35,6 +36,8 @@ def _revision(body: ReplanRequest):
     ):
         raise HTTPException(status_code=422, detail="原始城市或日期与当前行程不一致")
     request = original.model_copy(deep=True)
+    if body.journey:
+        request.journey = body.journey
     request.revisions.append(body.changes.strip())
     if "budget_limit" in body.model_fields_set:
         request.budget_limit = body.budget_limit
@@ -51,11 +54,21 @@ def _generate(request, previous=None, progress=None):
         return TripPlanResponse(success=True, message="行程已生成", data=plan)
     except CancelledError:
         raise
+    except JourneyError as exc:
+        raise HTTPException(status_code=422,detail=str(exc)) from None
     except (NoFeasiblePlan, ReviewError):
         raise HTTPException(status_code=422, detail=_NO_MATCH) from None
     except Exception as error:
         logger.error("规划服务异常 (%s)", type(error).__name__)
         raise HTTPException(status_code=502, detail=_UNAVAILABLE) from None
+
+
+@router.post("/transport", summary="按旅行日期查询直达交通候选")
+def transport_options(request: TripRequest):
+    try:
+        return options(request)
+    except JourneyError as exc:
+        raise HTTPException(status_code=422,detail=str(exc)) from None
 
 
 # 普通接口保留给原有客户端，页面使用同一规划过程的进度流。
@@ -131,7 +144,15 @@ def replan_stream(body: ReplanRequest):
 @router.post("/review", response_model=TripPlanResponse, summary="按编辑后的顺序重新核算路线、花费和时间")
 def review_trip(plan: TripPlan):
     try:
-        reviewed = TripInspector().review(plan)
+        if plan.original_request and plan.original_request.journey:
+            if not plan.journey:
+                raise JourneyError("跨城安排缺失，请重新规划。")
+            with _planner_lock:
+                reviewed = get_trip_planner_agent().review_journey(plan)
+        else:
+            reviewed = TripInspector().review(plan)
+    except JourneyError as exc:
+        raise HTTPException(status_code=422,detail=str(exc)) from None
     except ValueError:
         raise HTTPException(status_code=422, detail="暂时无法计算这条路线，请调整地点或时间。") from None
     reviewed.adjustments.clear()

@@ -50,7 +50,7 @@
             <a-col :span="6">
               <a-form-item name="start_date" :rules="[{ required: true, message: '请选择开始日期' }]">
                 <template #label>
-                  <span class="form-label">开始日期</span>
+                  <span class="form-label">出发日期</span>
                 </template>
                 <a-date-picker
                   v-model:value="formData.start_date"
@@ -91,6 +91,16 @@
 
         <div class="form-section">
           <div class="section-header">
+            <span class="section-icon">🚄</span>
+            <span class="section-title">跨城出行</span>
+            <a-switch v-model:checked="across" aria-label="启用跨城出行" />
+          </div>
+          <JourneyFields v-if="across" v-model="journey" :form="asForm" />
+          <div v-else class="form-hint">仅规划目的地行程。开启后可从出发地开始，安排车票、机票、自驾和返程。</div>
+        </div>
+
+        <div class="form-section">
+          <div class="section-header">
             <span class="section-icon">💰</span>
             <span class="section-title">预算与可用时间</span>
           </div>
@@ -104,7 +114,7 @@
                   placeholder="例如 2000，留空不限"
                 />
                 <div class="form-hint">
-                  {{ formData.travel_days }} 天 {{ Math.max(1, formData.travel_days - 1) }} 晚
+                  {{ formData.travel_days }} 天 <template v-if="!across">{{ Math.max(1, formData.travel_days - 1) }} 晚</template>
                   <template v-if="formData.budget_limit"> · 日均约 ¥{{ Math.floor(formData.budget_limit / formData.travel_days) }}</template>
                 </div>
               </a-form-item>
@@ -116,12 +126,13 @@
                     第 {{ n }} 天 {{ formData.start_date?.add(n - 1, 'day').format('MM/DD') }}
                   </a-select-option>
                 </a-select>
-                <div class="form-hint">全天安排三餐，半天仅安排一餐</div>
+                <div v-if="!across" class="form-hint">全天安排三餐，半天仅安排一餐</div>
               </a-form-item>
             </a-col>
           </a-row>
-          <div class="form-hint">全程住同一家酒店，每天从酒店出发并返回。一日游预留一晚房费，多日游按天数减一晚计费。</div>
-          <div class="form-hint">预算含门票、住宿、餐饮和市内交通，不含往返目的地的大交通。</div>
+          <div v-if="!across" class="form-hint">全程住同一家酒店，每天从酒店出发并返回。一日游预留一晚房费，多日游按天数减一晚计费。</div>
+          <div v-if="across" class="form-hint">按全程人均预算规划，含所选跨城交通和接驳。按实际抵离时间安排用餐和游览，票价等未知费用单独列出。</div>
+          <div v-else class="form-hint">预算含门票、住宿、餐饮和市内交通，不含往返目的地的大交通。</div>
         </div>
 
         <!-- 第二步:偏好设置 -->
@@ -139,7 +150,7 @@
             <a-col :span="8">
               <a-form-item name="transportation">
                 <template #label>
-                  <span class="form-label">交通方式</span>
+                  <span class="form-label">市内交通方式</span>
                 </template>
                 <a-select v-model:value="formData.transportation" size="large" class="custom-select">
                   <a-select-option value="公共交通">🚇 公共交通</a-select-option>
@@ -220,6 +231,7 @@
           </a-button>
         </a-form-item>
 
+        <a-alert v-if="planError" type="error" show-icon :message="planError" />
         <!-- 加载进度条 -->
         <a-form-item v-if="loading">
           <div class="loading-container">
@@ -243,7 +255,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, watch, onUnmounted } from 'vue'
+import JourneyFields from './JourneyFields.vue'
+import { newJourney, cleanJourney } from '@/journey'
+import { ref, reactive, computed, watch, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { generateTripPlan } from '@/services/api'
@@ -273,6 +287,15 @@ const formData = reactive<TripFormState>({
   preferences: [],
   free_text_input: ''
 })
+
+const across = ref(false)
+const journey = ref(newJourney())
+const planError = ref('')
+const asForm = computed<TripFormData>(() => ({
+  ...formData,
+  start_date: formData.start_date?.format('YYYY-MM-DD') || '',
+  end_date: formData.end_date?.format('YYYY-MM-DD') || ''
+}))
 
 // 监听日期变化,自动计算旅行天数
 watch([() => formData.start_date, () => formData.end_date], ([start, end]) => {
@@ -308,7 +331,9 @@ const handleSubmit = async () => {
   loadingStatus.value = '正在准备行程'
 
   try {
+    planError.value = ''
     const requestData: TripFormData = {
+      journey: across.value ? cleanJourney(journey.value) : undefined,
       city: formData.city,
       start_date: formData.start_date.format('YYYY-MM-DD'),
       end_date: formData.end_date.format('YYYY-MM-DD'),
@@ -330,7 +355,7 @@ const handleSubmit = async () => {
     sessionStorage.setItem('tripPlan', JSON.stringify(plan))
     await router.push('/result')
   } catch (error: any) {
-    if (!controller.signal.aborted) message.error(error.message || '规划服务暂时不可用')
+    if (!controller.signal.aborted) planError.value = (error.message || '规划服务暂时不可用')
   } finally {
     active = undefined
     loading.value = false
