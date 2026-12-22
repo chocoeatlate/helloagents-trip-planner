@@ -40,9 +40,10 @@
     <a-modal v-model:open="replanning" :width="draftJourney ? 820 : 540" title="基于当前行程重新规划" ok-text="生成新版" cancel-text="取消"
       :confirm-loading="regenerating" :closable="!regenerating" :mask-closable="!regenerating" :keyboard="!regenerating"
       :cancel-button-props="{ disabled: regenerating }" :ok-button-props="{ disabled: !changes.trim() && !draftJourney }" @ok="submitReplan">
-      <p>保留城市与日期，按抵离时刻、已保存的修改与追加要求重排。新版生成后可恢复上一版。</p>
+      <p>城市和日期保持不变，可恢复上一版。</p>
       <fieldset v-if="draftJourney && tripPlan?.original_request" :disabled="regenerating">
         <JourneyFields v-model="draftJourney" :form="tripPlan.original_request" />
+        <PartyFields v-model="draftJourney" v-model:travelers="draftTravelers" />
       </fieldset>
       <label for="changes">希望怎样调整</label>
       <a-textarea id="changes" v-model:value="changes" :disabled="regenerating" :maxlength="1500"
@@ -95,7 +96,7 @@
                 <div v-if="tripPlan.journey" class="info-item">
                   <span class="info-label">目的地停留</span>
                   <span class="info-value">{{ tripPlan.journey.arrival.replace('T', ' ') }} 至 {{ tripPlan.journey.departure.replace('T', ' ') }}</span>
-                  <span class="cost-note">可在“重新规划”中修改抵离时间、地点或住宿</span>
+                  <span class="cost-note">可通过“重新规划”调整行程</span>
                 </div>
                 <div class="cost-note" v-if="tripPlan.original_request?.travelers?.length">同行 · {{ tripPlan.original_request.travelers.join('、') }}</div>
                 <div v-if="!tripPlan.journey" class="info-item">
@@ -398,7 +399,7 @@
                   </div>
                   <div v-else class="cost-note">附近暂无评分和时段合适的门店，可按自己的口味选择。</div>
                 </section>
-                <p class="cost-note">推荐门店的步行往返包含在用餐时间内。餐费按每餐预留金额计入预算，门店人均为高德参考，临时营业变化请向门店确认。</p>
+                <p class="cost-note">门店可自选，人均消费仅供参考。</p>
               </template>
             </a-collapse-panel>
           </a-collapse>
@@ -467,6 +468,7 @@ import html2canvas from 'html2canvas'
 import jsPDF from 'jspdf'
 import { getAttractionPhotos, reviewTrip, replanTrip } from '@/services/api'
 import JourneyFields from './JourneyFields.vue'
+import PartyFields from './PartyFields.vue'
 import JourneyResult from './JourneyResult.vue'
 import { cleanJourney, validateStay } from '@/journey'
 import type { DayPlan, JourneyInput, PhotoCredit, TripPlan } from '@/types'
@@ -484,9 +486,11 @@ const replanStatus = ref('')
 const replanProgress = ref(0)
 let activeReplan: AbortController | undefined
 
+const draftTravelers = ref<string[]>([])
 const draftJourney = ref<JourneyInput>()
 const openReplan = () => {
   const j = tripPlan.value?.original_request?.journey
+  draftTravelers.value = [...(tripPlan.value?.original_request?.travelers ?? [])]
   draftJourney.value = j ? cleanJourney(j) : undefined
   changes.value = ''
   newBudget.value = tripPlan.value?.budget_limit ?? null
@@ -523,10 +527,10 @@ const submitReplan = async () => {
   regenerating.value = true
   replanError.value = ''
   try {
-    const updated = await replanTrip(current, changes.value.trim() || '按表单更新抵离与住宿，保留其他需求', newBudget.value, (percent, text) => {
+    const updated = await replanTrip(current, changes.value.trim() || '按最新的抵离、同行和住宿安排重新规划', newBudget.value, (percent, text) => {
       replanProgress.value = percent
       replanStatus.value = text
-    }, controller.signal, draftJourney.value ? cleanJourney(draftJourney.value) : undefined)
+    }, controller.signal, draftJourney.value ? cleanJourney(draftJourney.value) : undefined, draftTravelers.value)
     if (controller.signal.aborted || tripPlan.value !== current) return
     previousPlan.value = current
     await replacePlan(updated)
@@ -559,6 +563,9 @@ onMounted(async () => {
       message.info('请填写抵离时间后重新规划。')
       await router.replace('/')
       return
+    }
+    if (saved.original_request?.journey) {
+      saved.original_request.journey = cleanJourney(saved.original_request.journey)
     }
     tripPlan.value = saved
     // 加载景点图片
@@ -1102,7 +1109,6 @@ const initMap = async () => {
     // 添加景点标记
     addAttractionMarkers(AMap)
 
-    message.success('地图加载成功')
   } catch (error) {
     console.error('地图加载失败:', error)
     message.error('地图加载失败')

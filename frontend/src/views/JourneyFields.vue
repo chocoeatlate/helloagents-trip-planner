@@ -3,38 +3,19 @@
     <div class="grid">
       <label>抵达时间（必填）<input type="time" v-model="j.arrival_time" required /></label>
       <label
-        >抵达地点（选填）<a-input
-          v-model:value="j.arrival_place"
-          placeholder="车站、机场或其他高德地点"
-          allow-clear
+        >抵达枢纽（选填）<a-input v-model:value="j.arrival_place" placeholder="如上海虹桥站" allow-clear
       /></label>
       <label>离开时间（必填）<input type="time" v-model="j.departure_time" required /></label>
       <label
-        >离开地点（选填）<a-input
+        >离开枢纽（选填）<a-input
           v-model:value="j.departure_place"
-          placeholder="车站、机场或其他高德地点"
+          placeholder="如上海浦东国际机场 T2"
           allow-clear
       /></label>
     </div>
-    <p class="hint">
-      北京时间。未填地点时，相应时刻视为行程开始或截止，不计算该端接驳。填写火车站或机场时，请使用实际抵达和发车或起飞时间，系统会预留进出站或值机时间。
-    </p>
+    <p class="hint">填写车站、机场或客运码头可安排接驳。留空时，按所填时间开始或结束行程。</p>
     <div class="switches" v-if="form.start_date && form.start_date === form.end_date">
       <a-checkbox v-model:checked="j.no_stay">同日游，无需住宿</a-checkbox>
-    </div>
-    <div class="grid">
-      <label>同行人数<a-input-number v-model:value="j.people" :min="1" :max="50" :precision="0" /></label>
-      <template v-if="!j.no_stay">
-        <label
-          >住宿人数<a-input-number v-model:value="j.guests" :min="1" :max="j.people" :precision="0"
-        /></label>
-        <label
-          >房间数<a-input-number v-model:value="j.rooms" :min="1" :max="j.guests" :precision="0"
-        /></label>
-      </template>
-      <label
-        >其他目的地费用 · 全团（元）<a-input-number v-model:value="j.extras" :min="0" :precision="2"
-      /></label>
     </div>
     <section v-if="!j.no_stay">
       <a-checkbox :checked="!!j.stay" @change="toggleStay">已预订酒店</a-checkbox>
@@ -53,7 +34,7 @@
           <label>可入住时刻<input v-model="j.stay.checkin" type="time" /></label>
           <label>退房截止时刻<input v-model="j.stay.checkout" type="time" /></label>
         </div>
-        <p class="hint">请仅勾选酒店已确认的服务。凌晨到店需预订前一晚。</p>
+        <p class="hint">仅勾选酒店已确认的服务。凌晨入住需订前一晚。</p>
         <div class="switches">
           <a-checkbox v-model:checked="j.stay.early_storage">入住前寄存</a-checkbox>
           <a-checkbox v-model:checked="j.stay.late_storage">退房后寄存</a-checkbox>
@@ -93,17 +74,11 @@ watch(
   },
 )
 watch(
-  () => j.value.people,
-  (n, old) => {
-    if (j.value.guests === old) j.value.guests = n
-  },
-)
-watch(
   () => j.value.no_stay,
   (on) => {
     if (!on) {
-      j.value.rooms ||= 1
-      j.value.guests ||= j.value.people
+      j.value.guests = j.value.people
+      j.value.rooms = Math.ceil(j.value.people / 2)
     }
   },
 )

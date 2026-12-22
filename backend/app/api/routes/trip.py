@@ -13,6 +13,7 @@ from ...models.schemas import (
     TripPlan,
     TripPlanResponse,
     ReplanRequest,
+    validate_travelers,
 )
 from ...agents.trip_planner_agent import NoFeasiblePlan, get_trip_planner_agent
 from ...services.trip_inspector import ReviewError, TripInspector
@@ -36,11 +37,15 @@ def _revision(body: ReplanRequest):
     ):
         raise HTTPException(status_code=422, detail="原始城市或日期与当前行程不一致")
     request = original.model_copy(deep=True)
+    if body.travelers is not None:
+        request.travelers = body.travelers
     if body.journey:
         request.journey = body.journey
+    if request.journey:
         try:
+            validate_travelers(request.travelers, request.journey.people)
             request.journey.bounds(request.start_date, request.end_date)
-        except JourneyError as exc:
+        except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
     request.revisions.append(body.changes.strip())
     if "budget_limit" in body.model_fields_set:

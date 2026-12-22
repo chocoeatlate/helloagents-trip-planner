@@ -161,7 +161,6 @@ export interface TripFormData {
   end_date: string
   travel_days: number
   budget_limit?: number | null
-  half_days: number[]
   travelers: string[]
   revisions?: string[]
   transportation: string
@@ -186,7 +185,6 @@ export interface JourneyInput {
   people: number
   guests: number
   rooms: number
-  extras: number
   stay: null | {
     name: string, start: string, end: string, nightly?: number | null, checkin: string | null, checkout: string | null,
     early_storage: boolean, late_storage: boolean, night_desk: boolean
@@ -204,6 +202,7 @@ export interface JourneyResult {
   arrival_place: LocalPoint | null
   departure_place: LocalPoint | null
   deadline: string
+  sightseeing_until: string
   notes: string[]
   windows: {本地开始:string,本地截止:string,允许景点:boolean}[]
   events: {start: string,end: string,title: string,basis: string,leg?: TravelLeg}[]

@@ -34,16 +34,15 @@ class Stay(BaseModel):
 
 class JourneyInput(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
-    arrival_time: Clock
-    departure_time: Clock
-    arrival_place: str = Field(default="", max_length=120)
-    departure_place: str = Field(default="", max_length=120)
+    arrival_time: Clock = Field(description="抵达时间 HH:mm")
+    departure_time: Clock = Field(description="离开时间 HH:mm")
+    arrival_place: str = Field(default="", max_length=120, description="抵达枢纽（选填）")
+    departure_place: str = Field(default="", max_length=120, description="离开枢纽（选填）")
     people: int = Field(default=1, ge=1, le=50)
     guests: int = Field(default=1, ge=0, le=50)
     rooms: int = Field(default=1, ge=0, le=50)
     no_stay: bool = False
     stay: Stay | None = None
-    extras: Money = 0
 
     @model_validator(mode="after")
     def validate_party(self):

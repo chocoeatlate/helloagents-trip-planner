@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 
 from ..models.journey import JourneyError
 from ..models.schemas import Meal
-from .connections import event, minutes, moment, plus, stamp
+from .connections import event, minutes, moment, plus, sightseeing_deadline, stamp
 from .timetable import (
     full_program,
     hours_for,
@@ -35,6 +35,7 @@ class Window:
     after: list
     direct: bool = False
     allow_visits: bool = True
+    visit_end: datetime | None = None
 
     @property
     def capacity(self):
@@ -42,7 +43,11 @@ class Window:
 
     @property
     def available(self):
-        return self.capacity - sum(MEALS[k][1] for k in self.meals)
+        # 离开前仍可用餐、取行李和接驳，但不能把这段时间用于游览。
+        usable = self.capacity - sum(MEALS[k][1] for k in self.meals)
+        if self.visit_end:
+            usable = min(usable, minutes(self.start, self.visit_end))
+        return max(0, usable)
 
     def facts(self):
         return dict(
@@ -52,6 +57,7 @@ class Window:
             用餐=self.meals,
             本地开始=stamp(self.start),
             本地截止=stamp(self.end),
+            游览截止=stamp(self.visit_end or self.end),
             普通完整日=self.normal,
             游览含市内交通可用分钟=self.available,
             允许景点=self.allow_visits and self.available >= 90,
@@ -64,6 +70,8 @@ def build_windows(req, choice):
     checkin = moment(choice.checkin_day, (stay and stay.checkin) or "14:00")
     checkout = moment(choice.last, (stay and stay.checkout) or "12:00")
     first = choice.start.date().isoformat()
+    departure = moment(req.end_date, j.departure_time)
+    cutoff = sightseeing_deadline(departure, choice.exit)
     windows = []
     for index in range(req.travel_days):
         date = (moment(req.start_date, "00:00") + timedelta(days=index)).date().isoformat()
@@ -190,7 +198,19 @@ def build_windows(req, choice):
             end = min(end, plus(start, 240))
         windows.append(
             Window(
-                date, start, end, origin, finish, half, normal, meals, before, after, direct, not late
+                date,
+                start,
+                end,
+                origin,
+                finish,
+                half,
+                normal,
+                meals,
+                before,
+                after,
+                direct,
+                not late,
+                min(end, cutoff),
             )
         )
     return windows
@@ -202,6 +222,9 @@ def orders(inspector, day, required, editing, req, rules, window):
         return
     if editing:
         yield tuple(items)
+        return
+    if not window.allow_visits:
+        yield ()
         return
     spread = window.normal and full_program(req, rules)
     minimum = max(
@@ -337,6 +360,8 @@ def place_day(req, day, window, order, inspector, rules):
             wait(plus(moment(day.date, "00:00"), slot[0]))
             note = "已匹配常规开放时段"
         end = plus(current, item.visit_duration)
+        if window.visit_end and end > window.visit_end:
+            raise ReviewError("游览占用了离开前的预留时间，请缩短或提前游览")
         if end > window.end:
             raise ReviewError("游览与交通时间不足，请缩短行程")
         if end > moment(day.date, "18:00") and (

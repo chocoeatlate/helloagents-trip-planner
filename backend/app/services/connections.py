@@ -70,13 +70,18 @@ def locate(city, name, purpose):
         if re.search("停业|暂停|关闭|在建|施工中|建设中", label):
             continue
         codes = str(row.get("typecode", "")).split("|")
-        category = (
-            "火车站"
-            if "150200" in codes
-            else "机场"
-            if {"150100", "150104"}.intersection(codes)
-            else "其他地点"
-        )
+        if purpose == "酒店":
+            category = "酒店"
+        elif "150200" in codes:
+            category = "火车站"
+        elif {"150100", "150104"}.intersection(codes):
+            category = "机场"
+        elif "150400" in codes:
+            category = "长途汽车站"
+        elif "150301" in codes or ("150300" in codes and re.search("客运|渡口|轮渡|客轮|邮轮", label)):
+            category = "客运码头"
+        else:
+            continue
         if purpose == "酒店" and ("住宿服务" not in kind or re.search("停车场|入口|接待处", label)):
             continue
         wanted, official = normal(name), normal(label)
@@ -97,9 +102,8 @@ def locate(city, name, purpose):
             category,
         )
     if len(matches) != 1:
-        raise JourneyError(
-            f"{city}的{purpose}“{name}”无法唯一定位，请使用高德完整名称，含校区、分店或航站楼。"
-        )
+        hint = "酒店全名和分店名" if purpose == "酒店" else "车站、机场或客运码头全名"
+        raise JourneyError(f"无法确认{city}的{purpose}“{name}”，请填写{hint}。")
     return next(iter(matches.values()))
 
 
@@ -150,35 +154,40 @@ class Choice:
     direct: bool
 
 
+# 规划估算（分钟）。分别预留出站、候车等手续和离开前不再游览的时间。
+HUB_BUFFERS = {
+    "火车站": (20, 45, 90, "出站", "进站、安检及候车"),
+    "机场": (40, 120, 180, "出站及取行李", "值机、托运、安检及候机"),
+    "长途汽车站": (10, 30, 90, "出站", "进站及候车"),
+    "客运码头": (20, 60, 90, "下船及出港", "安检及候船"),
+}
+
+
+def sightseeing_deadline(departure, hub):
+    reserve = HUB_BUFFERS[hub.category][2] if hub else 90
+    return plus(departure, -reserve)
+
+
 class LocalAccess:
     def __init__(self, req):
         self.req = req
         j = req.journey
         self.arrival, self.departure = j.bounds(req.start_date, req.end_date)
         self.locate = lru_cache(maxsize=16)(locate)
-        self.entry = self.locate(req.city, j.arrival_place, "抵达地点") if j.arrival_place else None
-        self.exit = self.locate(req.city, j.departure_place, "离开地点") if j.departure_place else None
+        self.entry = self.locate(req.city, j.arrival_place, "抵达枢纽") if j.arrival_place else None
+        self.exit = self.locate(req.city, j.departure_place, "离开枢纽") if j.departure_place else None
         self.before = []
         self.after = []
         self.ready = self.arrival
         self.deadline = self.departure
-        if self.entry and self.entry.category in ("机场", "火车站"):
-            airport = self.entry.category == "机场"
-            self.ready = plus(self.arrival, 40 if airport else 20)
-            self.before.append(
-                event(self.arrival, self.ready, "出站及取行李" if airport else "出站", "规划估算")
-            )
-        if self.exit and self.exit.category in ("机场", "火车站"):
-            airport = self.exit.category == "机场"
-            self.deadline = plus(self.departure, -120 if airport else -45)
-            self.after.append(
-                event(
-                    self.deadline,
-                    self.departure,
-                    "值机、托运、安检及候机" if airport else "进站、安检及候车",
-                    "规划估算",
-                )
-            )
+        if self.entry:
+            duration, _, _, title, _ = HUB_BUFFERS[self.entry.category]
+            self.ready = plus(self.arrival, duration)
+            self.before.append(event(self.arrival, self.ready, title, "规划估算"))
+        if self.exit:
+            _, duration, _, _, title = HUB_BUFFERS[self.exit.category]
+            self.deadline = plus(self.departure, -duration)
+            self.after.append(event(self.deadline, self.departure, title, "规划估算"))
         if self.ready >= self.deadline:
             raise JourneyError("抵离间隔不足以完成进出站或值机，请延长停留时间。")
 
@@ -189,6 +198,7 @@ class LocalAccess:
             arrival_place=self.entry.facts() if self.entry else None,
             departure_place=self.exit.facts() if self.exit else None,
             deadline=stamp(self.deadline),
+            sightseeing_until=stamp(sightseeing_deadline(self.departure, self.exit)),
         )
 
     def option(self, hotel, rank):
@@ -196,7 +206,7 @@ class LocalAccess:
         j = req.journey
         start, end = self.ready, self.deadline
         before, after = self.before.copy(), self.after.copy()
-        cost = j.extras
+        cost = 0.0
         burden = 0
         direct = bool(self.exit and not hotel)
         if hotel and self.entry and self.entry.poi_id != hotel.poi_id:
@@ -236,7 +246,7 @@ class LocalAccess:
             if hotel.estimated_cost is not None:
                 cost += hotel.estimated_cost * j.rooms * nights
         if req.budget_limit and round(cost, 2) > req.budget_limit * j.people:
-            raise JourneyError("住宿、已知接驳和其他预留已超人均预算，请调整住宿或预算。")
+            raise JourneyError("住宿和接驳费用已超人均预算，请调整住宿或预算。")
         return Choice(
             hotel,
             start,

@@ -10,14 +10,14 @@
       >
       <span v-if="plan.budget_limit">人均上限 ¥{{ plan.budget_limit }}</span>
     </div>
-    <p>仅统计目的地内住宿、餐饮、门票、市内交通、接驳和其他预留，不含往返目的地的大交通费用。</p>
+    <p>含住宿、餐饮、门票和市内交通，不含往返目的地的费用。</p>
     <table>
       <thead>
         <tr>
           <th>项目</th>
           <th>人均</th>
           <th>全团</th>
-          <th>计算依据</th>
+          <th>说明</th>
         </tr>
       </thead>
       <tbody>
@@ -41,14 +41,13 @@
         <a :href="marker(line.place.location, line.place.name)" target="_blank" rel="noopener"
           >{{ line.place.name }} ↗</a
         >
-        <small> · 高德地点</small>
       </div>
-      <div v-else>{{ line.title === '抵达' ? '行程开始' : '行程截止' }} · 未指定地点</div>
+      <div v-else>{{ line.title === '抵达' ? '行程开始' : '行程截止' }} · 不安排接驳</div>
     </section>
     <section v-if="plan.hotel_nights">
       <strong
         >{{ plan.days.find((d) => d.hotel)?.hotel?.name }} ·
-        {{ input.stay ? '用户已订' : '高德候选，待预订' }}</strong
+        {{ input.stay ? '已预订' : '推荐酒店，待预订' }}</strong
       >
       <div>
         {{ data.checkin_day }} 入住 → {{ data.checkout_day }} 退房 · {{ input.guests }} 人 ·
@@ -56,16 +55,16 @@
       </div>
     </section>
     <p v-else>目的地一日游 · 无住宿</p>
+    <p v-if="data.sightseeing_until && data.sightseeing_until > data.arrival">
+      预计最晚 {{ fmt(data.sightseeing_until) }} 结束游览，留出离开前的时间。
+    </p>
     <p v-if="data.departure_place && data.deadline !== data.departure">
-      请在 {{ fmt(data.deadline) }} 前到达{{ data.departure_place.name }}，之后为进站或值机预留时间。
+      建议 {{ fmt(data.deadline) }} 前到达{{ data.departure_place.name }}。
     </p>
     <p v-for="note in data.notes" :key="note" class="warn">{{ note }}</p>
   </a-card>
   <a-card title="全程时间线" class="trip-card" :bordered="false">
-    <small
-      >北京时间 · 生成于 {{ fmt(data.generated) }} ·
-      地点、路线及可用预报来自高德，预留时间请结合现场情况确认。</small
-    >
+    <small>北京时间 · 接驳与进出站时间为估算 · 高德地图 · {{ fmt(data.generated) }}</small>
     <p v-if="!data.events.length">停留时间较短，留作自由活动。</p>
     <ol>
       <li v-for="(e, i) in data.events" :key="i">
@@ -83,10 +82,10 @@
               {{ r.arrival }}下车
             </div>
           </div>
-          <small
-            >{{ e.basis }}{{ e.leg ? ' · ' + e.leg.cost_basis : ''
-            }}{{ e.leg?.queried_at ? ' · 查询于 ' + fmt(e.leg.queried_at) : '' }}</small
+          <small v-if="e.leg"
+            >{{ e.leg.cost_basis }}{{ e.leg.queried_at ? ' · ' + fmt(e.leg.queried_at) : '' }}</small
           >
+          <small v-else-if="e.basis.includes('确认') || e.basis.includes('用户')">{{ e.basis }}</small>
         </div>
       </li>
     </ol>

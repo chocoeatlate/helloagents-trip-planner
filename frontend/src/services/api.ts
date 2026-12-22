@@ -11,30 +11,6 @@ const apiClient = axios.create({
   }
 })
 
-// 请求拦截器
-apiClient.interceptors.request.use(
-  (config) => {
-    console.log('发送请求:', config.method?.toUpperCase(), config.url)
-    return config
-  },
-  (error) => {
-    console.error('请求错误:', error)
-    return Promise.reject(error)
-  }
-)
-
-// 响应拦截器
-apiClient.interceptors.response.use(
-  (response) => {
-    console.log('收到响应:', response.status, response.config.url)
-    return response
-  },
-  (error) => {
-    console.error('响应错误:', error.response?.status, error.message)
-    return Promise.reject(error)
-  }
-)
-
 // 每次请求独占一个进度流。后端重排期间只有 checking 状态，不传中间稿或复核意见。
 const stages = {
   searching: { percent: 20, text: '正在查询地点和天气' },
@@ -99,8 +75,8 @@ export function generateTripPlan(form: TripFormData, onProgress: ProgressHandler
 }
 
 export function replanTrip(plan: TripPlan, changes: string, budget: number | null,
-                           onProgress: ProgressHandler, signal: AbortSignal, journey?: JourneyInput) {
-  return streamPlan('replan', { plan, changes, budget_limit: budget, journey }, onProgress, signal)
+                           onProgress: ProgressHandler, signal: AbortSignal, journey?: JourneyInput, travelers?: string[]) {
+  return streamPlan('replan', { plan, changes, budget_limit: budget, journey, travelers }, onProgress, signal)
 }
 
 /**

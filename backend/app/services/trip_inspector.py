@@ -28,7 +28,7 @@ class ReviewError(ValueError):
 
 
 def half_days(request: TripRequest) -> set[int]:
-    days = set(request.half_days)
+    days: set[int] = set()
     text = "。".join([request.free_text_input or "", *request.revisions])
     if re.search(r"(首日|第一天|第1天|到达日|抵达日)[^，。；,]{0,6}半天", text):
         days.add(1)
@@ -162,7 +162,7 @@ def prepare_day(day: DayPlan, index: int, request: TripRequest | None, editing=F
     day.start_time = "09:00"
     if request and day.available_minutes == HALF_DAY:
         text = " ".join([request.free_text_input or "", *request.revisions])
-        if "下午" in text and (len(request.half_days) <= 1 or f"第{index+1}天下午" in text):
+        if "下午" in text and (len(half_days(request)) <= 1 or f"第{index+1}天下午" in text):
             day.start_time = "13:00"
     types = {m.type for m in day.meals}
     if (not types.intersection({"lunch", "dinner", "breakfast"}) or not types.issubset(MEAL_MINUTES) or
@@ -493,7 +493,6 @@ class TripInspector:
             check_ticket_prices(plan, editing)
             if request:
                 ordered = self._order_sights(plan)
-                print("🏨 景点顺序已确定，搜索沿途和市中心的酒店")
                 bases = recommend_hotels(ordered, request, hotel_agent)
             else:
                 ordered = plan

@@ -12,6 +12,10 @@ PREFERENCES = {
     "艺术": "美术馆", "休闲": "公园",
 }
 GROUPS = {
+    "独自出行": ("历史文化街区", "地铁|快捷|青年旅舍", "面馆|简餐|小吃|快餐", "优先交通方便的住宿和适合单人用餐的店"),
+    "家庭": ("城市公园", "家庭|公寓|套房|度假", "中餐|家常|地方菜|点心", "优先适合全家同行的景点和餐厅"),
+    "同事": ("特色街区", "商务|地铁|连锁|酒店", "聚餐|地方菜|中餐|火锅", "优先方便集合的地点，订房时确认床型"),
+    "团队": ("风景名胜", "酒店|宾馆|会议|度假", "酒楼|餐厅|中餐|宴会", "尽量减少换乘，提前确认团体预约和餐位"),
     "亲子": ("科技馆", "家庭|亲子|公寓", "面馆|粥|家庭|中餐|家常", "优先互动展馆，入住前确认儿童政策"),
     "朋友": ("特色商业街", "公寓|民宿|青旅|青年旅舍", "火锅|烧烤|烤肉|聚餐", "优先适合结伴活动的街区，提前确认床位"),
     "情侣": ("美术馆", "精品|设计|花园|度假", "西餐|意式|法式|日式|创意", "优先艺术与景观体验，订房时可询问大床房"),
@@ -26,11 +30,10 @@ min_places 和 max_places 只在明确要求每天最少、最多或单日指定
 
 REVIEW_PROMPT = """你是独立行程复核智能体。核对原始需求和所有追加意见（最新优先）与最终行程事实是否一致。
 逐项核查必去与排除项、全部偏好、同行人、餐饮禁忌、天气、开放时段、预算与每天用时。只用提供的证据。
-以实际时间及游览时段为准，早上、下午、晚上都列有实际游览时即视为时段完整，不设每时段额外时长门槛。半天为游览、交通和等候合计至多240分钟，另有一餐60分钟。
-半天只安排一处有代表性的游览点和一餐也可通过，除非用户明确要求更多。直接比较扣除用餐后的时间和上限，不为凑数增加地点。
+以实际时间及游览时段为准，早上、下午、晚上都列有实际游览时即视为时段完整，不设每时段额外时长门槛。仅当用户在文字中明确指定半天时，游览、交通和等候合计至多240分钟，另外可留一餐60分钟。直接比较扣除用餐后的时间和上限，不为凑数增加地点。
 住宿偏好仅参与排序，除非用户明确要求必须住某档次，否则不要仅因不同档次或用餐前等候而退回。
 核实景点符合用户偏好且具有当地特色，不把交通设施或普通住宅、写字楼当作游览点。全天默认早上、下午、晚上都有实际游览，明确限量或提前结束时优先遵从用户。
-填写抵离时间时，以目的地时间线为准。严格检查抵离边界，抵离日按剩余时间允许减少或取消景点和餐次。
+填写抵离时间时，以目的地时间线为准。严格检查抵离边界和游览截止时间，游览截止后仅允许用餐、休息、酒店手续和交通。抵离日按剩余时间允许减少或取消景点和餐次。
 未填抵达地点则从酒店或第一项活动直接开始；未填离开地点则末站结束，绝不要求安排额外接驳。末项早于离开属于合法自由时间，无须填满。无住宿一日游无须酒店。有住宿先处理行李。用户确认的预订不可更改。
 仅核算目的地内费用。进出站、值机、酒店办理耗时是估算。未确认房价与服务政策不能当作已核实。
 逐日检查真实性和可达性。核对景点、酒店和推荐餐厅的高德名称、类别、坐标及来源；仅普通游玩日要求酒店闭环，抵离日核对实际起止地点。用餐地点是附近区域，允许到景点附近先吃饭再开始游览。推荐门店的步行往返已包含在当餐时长，门店自选。
@@ -122,6 +125,10 @@ def apply_revisions(request):
 
 
 THEMES = {
+    "独自出行": "博物|展览|街区|步行街|美术",
+    "家庭": "公园|动物园|园林|展览|博物|休闲",
+    "同事": "街区|商业街|公园|步行街|文化",
+    "团队": "广场|公园|风景名胜|景区|文化",
     "历史文化": "历史|古迹|古镇|博物|纪念馆|文物|遗址|故居|名人|古建|古寺",
     "自然风光": "森林|山|河|湖|公园|海滩|瀑布|湿地|自然|园林",
     "美食": "美食|小吃|夜市|餐饮",
@@ -150,8 +157,7 @@ def search_terms(request, forecast, rules):
     terms.extend(GROUPS[g][0] for g in request.travelers)
     terms.extend(PREFERENCES.get(p, p) for p in request.preferences)
     terms.extend(["风景名胜", "历史文化街区"])
-    if len(request.half_days) < request.travel_days:
-        terms.extend(["特色商业街", "步行街"])
+    terms.extend(["特色商业街", "步行街"])
     return list(dict.fromkeys(terms))
 
 
@@ -265,7 +271,9 @@ def check_intent(plan):
         for meal in day.meals:
             if food_conflict(meal.name, rules.avoid_food):
                 plan.review_issues.append(f"{prefix}餐食{meal.name}与忌口冲突")
-        if rules.min_places and len(day.attractions) < rules.min_places and (not plan.journey or plan.journey["windows"][day.day_index]["允许景点"] and day.available_minutes - day.meal_minutes >= 180):
+        window = plan.journey["windows"][day.day_index] if plan.journey else None
+        enough_time = not window or (window["允许景点"] and window["游览含市内交通可用分钟"] >= 180)
+        if rules.min_places and len(day.attractions) < rules.min_places and enough_time:
             plan.review_issues.append(f"{prefix}少于要求的{rules.min_places}个地点")
         if rules.max_places and len(day.attractions) > rules.max_places:
             plan.review_issues.append(f"{prefix}超过要求的{rules.max_places}个地点")

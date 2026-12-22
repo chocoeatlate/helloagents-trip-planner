@@ -13,7 +13,7 @@
         <span class="icon">✈️</span>
       </div>
       <h1 class="page-title">智能旅行助手</h1>
-      <p class="page-subtitle">基于AI的个性化旅行规划,让每一次出行都完美无忧</p>
+      <p class="page-subtitle">按你的时间和偏好安排行程</p>
     </div>
 
     <a-card class="form-card" :bordered="false">
@@ -30,7 +30,7 @@
           </div>
 
           <a-row :gutter="24">
-            <a-col :span="8">
+            <a-col :xs="24" :sm="8">
               <a-form-item name="city" :rules="[{ required: true, message: '请输入目的地城市' }]">
                 <template #label>
                   <span class="form-label">目的地城市</span>
@@ -47,7 +47,7 @@
                 </a-input>
               </a-form-item>
             </a-col>
-            <a-col :span="6">
+            <a-col :xs="12" :sm="6">
               <a-form-item name="start_date" :rules="[{ required: true, message: '请选择抵达日期' }]">
                 <template #label>
                   <span class="form-label">抵达日期</span>
@@ -61,7 +61,7 @@
                 />
               </a-form-item>
             </a-col>
-            <a-col :span="6">
+            <a-col :xs="12" :sm="6">
               <a-form-item name="end_date" :rules="[{ required: true, message: '请选择离开日期' }]">
                 <template #label>
                   <span class="form-label">离开日期</span>
@@ -75,7 +75,7 @@
                 />
               </a-form-item>
             </a-col>
-            <a-col :span="4">
+            <a-col :xs="24" :sm="4">
               <a-form-item>
                 <template #label>
                   <span class="form-label">旅行天数</span>
@@ -100,35 +100,20 @@
         <div class="form-section">
           <div class="section-header">
             <span class="section-icon">💰</span>
-            <span class="section-title">预算与可用时间</span>
+            <span class="section-title">旅行预算</span>
           </div>
-          <a-row :gutter="24">
-            <a-col :xs="24" :sm="12">
-              <a-form-item name="budget_limit" label="目的地人均预算上限（元）">
-                <a-input-number
-                  v-model:value="formData.budget_limit"
-                  :min="1" :max="10000000" :precision="0"
-                  size="large" style="width: 100%" prefix="¥"
-                  placeholder="例如 2000，留空不限"
-                />
-                <div class="form-hint">
-                  {{ formData.travel_days }} 天
-                  <template v-if="formData.budget_limit"> · 日均约 ¥{{ Math.floor(formData.budget_limit / formData.travel_days) }}</template>
-                </div>
-              </a-form-item>
-            </a-col>
-            <a-col :xs="24" :sm="12">
-              <a-form-item name="half_days" label="仅能游玩半天的日期">
-                <a-select v-model:value="formData.half_days" size="large" mode="multiple" allow-clear placeholder="按实际抵离时间安排">
-                  <a-select-option v-for="n in formData.travel_days" :key="n" :value="n">
-                    第 {{ n }} 天 {{ formData.start_date?.add(n - 1, 'day').format('MM/DD') }}
-                  </a-select-option>
-                </a-select>
-                <div class="form-hint">完整日安排三餐，半天安排一餐，抵离日按可用时间调整</div>
-              </a-form-item>
-            </a-col>
-          </a-row>
-          <div class="form-hint">预算含目的地内住宿、餐饮、门票、市内交通、接驳和其他预留，不含往返目的地的大交通费用。</div>
+          <a-form-item name="budget_limit" label="人均预算上限（元）">
+            <a-input-number
+              v-model:value="formData.budget_limit"
+              :min="1" :max="10000000" :precision="0"
+              size="large" style="width: 100%" prefix="¥"
+              placeholder="例如 2000，留空不限"
+            />
+            <div class="form-hint">
+              <template v-if="formData.budget_limit">日均约 ¥{{ Math.floor(formData.budget_limit / formData.travel_days) }} · </template>
+              含住宿、餐饮、门票和市内交通，不含往返目的地的费用。
+            </div>
+          </a-form-item>
         </div>
 
         <!-- 第二步:偏好设置 -->
@@ -138,12 +123,9 @@
             <span class="section-title">偏好设置</span>
           </div>
 
-          <a-form-item label="同行人（可多选）" name="travelers">
-            <a-checkbox-group v-model:value="formData.travelers" :options="['亲子', '朋友', '情侣', '有老人']" />
-            <div class="form-hint">会影响游览节奏、住宿和餐厅推荐。未勾选时按一般出游安排。</div>
-          </a-form-item>
+          <PartyFields v-model="journey" v-model:travelers="formData.travelers" />
           <a-row :gutter="24">
-            <a-col :span="8">
+            <a-col :xs="24" :sm="8">
               <a-form-item name="transportation">
                 <template #label>
                   <span class="form-label">市内交通方式</span>
@@ -156,7 +138,7 @@
                 </a-select>
               </a-form-item>
             </a-col>
-            <a-col :span="8">
+            <a-col :xs="24" :sm="8">
               <a-form-item name="accommodation">
                 <template #label>
                   <span class="form-label">住宿偏好</span>
@@ -169,7 +151,7 @@
                 </a-select>
               </a-form-item>
             </a-col>
-            <a-col :span="8">
+            <a-col :xs="24" :sm="8">
               <a-form-item name="preferences">
                 <template #label>
                   <span class="form-label">旅行偏好</span>
@@ -199,7 +181,7 @@
           <a-form-item name="free_text_input">
             <a-textarea
               v-model:value="formData.free_text_input"
-              placeholder="请输入您的额外要求,例如:想去看升旗、需要无障碍设施、对海鲜过敏等..."
+              placeholder="例如，想看升旗、需要无障碍设施、对海鲜过敏"
               :rows="3"
               size="large"
               class="custom-textarea"
@@ -252,6 +234,7 @@
 
 <script setup lang="ts">
 import JourneyFields from './JourneyFields.vue'
+import PartyFields from './PartyFields.vue'
 import { newJourney, cleanJourney, validateStay } from '@/journey'
 import { ref, reactive, computed, watch, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
@@ -276,7 +259,6 @@ const formData = reactive<TripFormState>({
   end_date: null,
   travel_days: 1,
   budget_limit: null,
-  half_days: [],
   transportation: '公共交通',
   accommodation: '经济型酒店',
   travelers: [],
@@ -298,7 +280,6 @@ watch([() => formData.start_date, () => formData.end_date], ([start, end]) => {
     const days = end.diff(start, 'day') + 1
     if (days > 0 && days <= 30) {
       formData.travel_days = days
-      formData.half_days = formData.half_days.filter(n => n <= days)
     } else if (days > 30) {
       message.warning('旅行天数不能超过30天')
       formData.end_date = null
@@ -336,7 +317,6 @@ const handleSubmit = async () => {
       end_date: formData.end_date.format('YYYY-MM-DD'),
       travel_days: formData.travel_days,
       budget_limit: formData.budget_limit,
-      half_days: formData.half_days,
       transportation: formData.transportation,
       accommodation: formData.accommodation,
       travelers: formData.travelers,

@@ -9,6 +9,16 @@ from .journey import JourneyInput
 
 # ============ 请求模型 ============
 
+Traveler = Literal["独自出行", "朋友", "情侣", "家庭", "亲子", "有老人", "同事", "团队"]
+
+
+def validate_travelers(travelers: list[Traveler], people: int):
+    if "独自出行" in travelers and people != 1:
+        raise ValueError("独自出行时人数应为 1 人")
+    if people == 1 and set(travelers) - {"独自出行", "有老人"}:
+        raise ValueError("结伴出行请填写至少 2 人")
+
+
 class TripRequest(BaseModel):
     """旅行规划请求"""
     journey: JourneyInput | None = None
@@ -17,8 +27,7 @@ class TripRequest(BaseModel):
     end_date: str = Field(..., description="离开日期 YYYY-MM-DD", example="2025-06-03")
     travel_days: int = Field(..., description="旅行天数", ge=1, le=30, example=3)
     budget_limit: int | None = Field(None, gt=0, le=10000000, description="目的地人均预算上限（元）")
-    half_days: list[int] = Field(default_factory=list, description="只有半天的日期序号，从1开始")
-    travelers: list[Literal["亲子", "朋友", "情侣", "有老人"]] = Field(default_factory=list)
+    travelers: list[Traveler] = Field(default_factory=list, description="同行类型")
     revisions: list[str] = Field(default_factory=list)
     transportation: str = Field(..., description="市内交通方式", example="公共交通")
     accommodation: str = Field(..., description="住宿偏好", example="经济型酒店")
@@ -44,9 +53,8 @@ class TripRequest(BaseModel):
             raise ValueError("日期格式应为 YYYY-MM-DD")
         if (end - start).days + 1 != self.travel_days:
             raise ValueError("旅行天数应与起止日期一致，且结束日期不得早于开始日期")
-        if any(index < 1 or index > self.travel_days for index in self.half_days):
-            raise ValueError("半天安排必须在旅行日期内")
         if self.journey:
+            validate_travelers(self.travelers, self.journey.people)
             self.journey.bounds(self.start_date, self.end_date)
         return self
 
@@ -283,6 +291,7 @@ class TripPlan(BaseModel):
 
 
 class ReplanRequest(BaseModel):
+    travelers: list[Traveler] | None = None
     plan: TripPlan
     journey: JourneyInput | None = None
     changes: str = Field(min_length=1, max_length=1500)

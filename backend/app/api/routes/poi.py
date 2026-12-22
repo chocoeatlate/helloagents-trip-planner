@@ -6,7 +6,7 @@ from typing import List, Optional
 from ...services.amap_service import get_amap_service
 from ...services.attraction_photos import select_attraction_photos
 
-router = APIRouter(prefix="/poi", tags=["POI"])
+router = APIRouter(prefix="/poi", tags=["地点"])
 
 
 class POIDetailResponse(BaseModel):
@@ -19,8 +19,8 @@ class POIDetailResponse(BaseModel):
 @router.get(
     "/detail/{poi_id}",
     response_model=POIDetailResponse,
-    summary="获取POI详情",
-    description="根据POI ID获取详细信息,包括图片"
+    summary="查看地点详情",
+    description="查看地点信息和图片"
 )
 def get_poi_detail(poi_id: str):
     """
@@ -40,22 +40,18 @@ def get_poi_detail(poi_id: str):
         
         return POIDetailResponse(
             success=True,
-            message="获取POI详情成功",
+            message="已获取地点详情",
             data=result
         )
         
-    except Exception as e:
-        print(f"❌ 获取POI详情失败: {str(e)}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"获取POI详情失败: {str(e)}"
-        )
+    except Exception:
+        raise HTTPException(status_code=500, detail="暂时无法查看地点详情，请稍后再试。") from None
 
 
 @router.get(
     "/search",
-    summary="搜索POI",
-    description="根据关键词搜索POI"
+    summary="搜索地点",
+    description="按关键词搜索地点"
 )
 def search_poi(keywords: str, city: str = "北京"):
     """
@@ -78,12 +74,8 @@ def search_poi(keywords: str, city: str = "北京"):
             "data": result
         }
 
-    except Exception as e:
-        print(f"❌ 搜索POI失败: {str(e)}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"搜索POI失败: {str(e)}"
-        )
+    except Exception:
+        raise HTTPException(status_code=500, detail="暂时无法搜索地点，请稍后再试。") from None
 
 
 @router.get(

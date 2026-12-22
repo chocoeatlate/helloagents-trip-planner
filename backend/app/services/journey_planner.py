@@ -9,7 +9,7 @@ from ..models.journey import JourneyError
 from ..models.schemas import Attraction, Budget, DayPlan, Hotel, TripPlan
 from .alternative_plans import alternative_plans
 from .amap_service import nearby_places, parse_amap_location
-from .connections import LocalAccess, now, plus, stamp
+from .connections import LocalAccess, now, plus, sightseeing_deadline, stamp
 from .dining import attach_dining
 from .hotel_selection import proximity, recommend_hotels
 from .journey_timeline import build_windows, schedule_local
@@ -139,18 +139,16 @@ def account(req, plan, choice, windows):
             else:
                 local += amount
     if access:
-        add("市内首末接驳", access, "按实际首末段计", "access")
+        add("市内首末接驳", access, "首末段接驳", "access")
     add("市内交通", local, "公交按人数，自驾按一辆车", "city")
     add(
         "门票及预留",
         tickets if tickets or not missing_tickets else None,
-        "有来源的票价与正数预留之和，待核价见下方",
+        "参考票价及预估门票",
         "tickets",
         "、".join(missing_tickets) if missing_tickets else "",
     )
-    add("用餐", food, "每人早餐15、午餐35、晚餐50元预算预留", "food")
-    if j.extras:
-        add("其他费用", cents(j.extras), "用户填写的全团预留", "other")
+    add("用餐", food, "每人早、中、晚餐预留 15、35、50 元", "food")
     subtotal = sum(cents(r["group"]) for r in lines if r["group"] is not None)
     if req.budget_limit and subtotal > req.budget_limit * n * 100:
         raise ReviewError(
@@ -177,7 +175,7 @@ def account(req, plan, choice, windows):
         unknown=unknown,
         subtotal=subtotal / 100,
         per_person=plan.budget.total,
-        status="有待核价项，不能确认符合预算" if unknown else "规划估算，实际以结算为准",
+        status="以下费用待确认，可能超出预算" if unknown else "规划估算，实际以结算为准",
     )
 
 
@@ -234,10 +232,13 @@ def verify_timeline(req, plan, windows, choice):
     events = plan.journey["events"]
     lower, upper = req.journey.bounds(req.start_date, req.end_date)
     previous = lower
+    cutoff = sightseeing_deadline(upper, choice.exit)
     for e in events:
         a, b = map(datetime.fromisoformat, (e["start"], e["end"]))
         if a < lower or b > upper:
             raise ReviewError(f"{e['title']}超出抵离时间，请调整停留时间")
+        if e.get("poi_id") and b > cutoff:
+            raise ReviewError("游览占用了离开前的预留时间")
         if b <= a or a < previous:
             raise ReviewError(f"{e['title']}与前序安排重叠，请修改交通或酒店时间")
         if "leg" in e:
@@ -290,6 +291,8 @@ def verify_timeline(req, plan, windows, choice):
             clock = getattr(activity, "visit_start", None) or activity.start_time
             start = datetime.fromisoformat(day.date + "T" + clock)
             length = getattr(activity, "visit_duration", None) or activity.minutes
+            if isinstance(activity, Attraction) and plus(start, length) > cutoff:
+                raise ReviewError("景点结束时间过晚，请提前游览")
             if start < w.start or plus(start, length) > w.end:
                 raise ReviewError("活动超出可用时段")
     j = req.journey
@@ -318,6 +321,13 @@ def verify_timeline(req, plan, windows, choice):
             (e for e in events if e["title"] in ("到店办理入住及安顿行李", "回酒店办理入住")), None
         )
         checkout = next((e for e in events if e["title"].startswith("退房")), None)
+        if choice.entry:
+            first_leg = next((e["leg"] for e in events if "leg" in e), None)
+            if not first_leg or (first_leg["origin"], first_leg["destination"]) != (
+                choice.entry.name,
+                choice.hotel.name,
+            ):
+                raise ReviewError("抵达后需先前往酒店")
         if not checkin or not checkout or checkin["end"] > checkout["start"]:
             raise ReviewError("酒店办理时间冲突")
         if checkin["start"] < choice.checkin_day + "T" + (
@@ -343,23 +353,22 @@ def finish(req, plan, windows, choice, transport, local):
     plan.review_issues = []
     stay = req.journey.stay
     notes = []
-    if not transport.entry:
-        notes.append("未指定抵达地点，抵达时刻即行程开始时间，未计入到酒店或首个活动的接驳。")
-    if not transport.exit:
-        notes.append("未指定离开地点，离开时刻即行程截止时间，未计入末站之后的接驳。")
-    if transport.before or transport.after:
-        notes.append("进出站、安检、候车、取行李或值机均为规划估算，请按实际运营要求预留时间。")
     if any(
         p and p.category == "机场" and "航站楼" not in p.name for p in (transport.entry, transport.exit)
     ):
-        notes.append("按机场位置估算接驳，请核对实际航站楼。")
+        notes.append("请核对实际航站楼。")
     if choice.hotel:
-        if not (stay and stay.late_storage):
-            notes.append("退房后行李随身，请确认场馆行李限制。")
-        if not stay or not stay.checkin or not stay.checkout:
-            notes.append("未填写的入住和退房时刻分别按14:00和12:00估算，请向酒店核实。")
+        if not any(e["title"] == "退房并寄存行李" for e in events):
+            notes.append("退房后需随身携带行李。")
+        estimates = []
+        if not stay or not stay.checkin:
+            estimates.append("14:00 入住")
+        if not stay or not stay.checkout:
+            estimates.append("12:00 退房")
+        if estimates:
+            notes.append("暂按" + "、".join(estimates) + "估算。")
         if not stay:
-            notes.append("推荐酒店未预订，房型、房价、可入住人数和接待时间待确认。")
+            notes.append("房价和入住条件请向酒店确认。")
         if choice.start.hour >= 20:
             notes.append("到店较晚，请确认接待时间，提前安排晚餐。")
     plan.journey = dict(
@@ -393,7 +402,7 @@ def prompt(req, choice, windows, catalog, forecast, rules, feedback, previous):
         上版=summary(previous) if previous else [],
     )
     return """仅安排用户在目的地停留期间的活动。只返回约定的JSON。每天均写date、attractions、meals数组，包含抵离日。
-严格按可用时段。禁止生成交通事实、酒店、票务来源和预约。抵离日可无景点，允许景点为否时attractions填[]。
+有住宿时先到酒店。所有景点须在游览截止前结束，之后只可安排用餐、取行李、休息或接驳。禁止生成交通事实、酒店、票务来源和预约。抵离日可无景点，允许景点为否时attractions填[]。
 餐次由系统另行排程，meals填[]。景点时长为建议分钟，ticket_price仅作每人预算预留，未知填0，由后台标待核价。
 普通完整日安排早午晚三段，若用户明确减少数量或不要夜游则按其要求，末站须适合夜游。到达和离开当日依可用时间少排，优先酒店或已给出的抵离地点附近。
 不足180分钟可空，180至300分钟安排1处，超过300分钟安排2至4处，普通完整日安排3至5处，给路程留足时间。点名限制优先。
@@ -506,7 +515,7 @@ def plan_journey(owner, req, previous, progress, retry, edited=None):
                         None,
                         [
                             priorities(req),
-                            "时间均为北京时间，开放和预约以场馆公告为准，忌口请向门店核实",
+                            "开放时间及预约以场馆公告为准",
                         ],
                     )
                 )
@@ -560,6 +569,8 @@ def plan_journey(owner, req, previous, progress, retry, edited=None):
                 feedback.append({"冲突": reason, "相关路线": summary(plan) if plan else []})
                 if isinstance(exc, JourneyError):
                     message = str(exc)
+                elif "离开前" in reason or "结束时间过晚" in reason:
+                    message = "请提前或缩短游览，留足离开前的时间。"
                 elif "超过人均上限" in reason:
                     message = "目的地费用超过人均预算，请调整住宿选择、付费景点或预算上限"
                 elif "接驳" in reason or "可用路线" in reason:
