@@ -83,9 +83,9 @@ def search_poi(keywords: str, city: str = "北京"):
     summary="获取景点图片",
     description="按城市和景点匹配实景照片，优先展示有辨识度的画面"
 )
-def get_attraction_photo(name: str, city: str = ""):
+def get_attraction_photo(name: str, city: str = "", exclude: str = "", retry: bool = False):
     # 使用同步路由，让 FastAPI 在线程池中执行外部请求，不阻塞其他接口。
-    selection = select_attraction_photos(city, name)
+    selection = select_attraction_photos(city, name, exclude[:2048], retry=retry)
     urls = selection.urls
     return {
         "success": True,

@@ -30,6 +30,7 @@ export interface Attraction {
   photos?: string[]
   photo_source?: string
   photo_verified?: boolean
+  photo_revision?: number
   photo_credit?: PhotoCredit | null
   poi_id?: string
   custom_address?: boolean

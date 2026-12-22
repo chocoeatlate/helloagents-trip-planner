@@ -307,7 +307,11 @@
                           @error="handleImageError(item.name, $event)"
                         />
                         <div v-else class="attraction-placeholder">
-                          {{ attractionPhotos.has(item.name) ? '暂无景点照片' : '正在加载照片…' }}
+                          <template v-if="attractionPhotos.has(item.name)">
+                            暂无可辨认的景点照片
+                            <a-button type="link" @click="reloadPhoto(item.name, '', true)">重新找图</a-button>
+                          </template>
+                          <template v-else>正在加载照片…</template>
                         </div>
                         <div class="attraction-badge">
                           <span class="badge-number">{{ index + 1 }}</span>
@@ -531,6 +535,7 @@ const replacePlan = async (updated: TripPlan, restore = false) => {
   tripPlan.value = updated
   activeDays.value = [0]
   usedPhotos.clear()
+  photoReloads.clear()
   attractionPhotos.value.clear()
   photoCredits.value.clear()
   void loadAttractionPhotos()
@@ -784,36 +789,56 @@ const getMealLabel = (type: string): string => {
 }
 
 // 按景点去重，避免不同景点共用一张照片。
-const usedPhotos = new Set<string>()
-const selectPhoto = (name: string, candidates: string[]) => {
-  while (candidates.length && usedPhotos.has(candidates[0].split('?')[0])) {
-    candidates.shift()
+const usedPhotos = new Map<string, string>()
+const photoReloads = new Set<string>()
+const photoKey = (url: string) => url.split('?')[0]
+
+function setPhotos(name: string, photos: string[], credit?: PhotoCredit | null) {
+  const available = photos.filter(url => !usedPhotos.has(photoKey(url)) || usedPhotos.get(photoKey(url)) === name)
+  if (available.length) {
+    usedPhotos.set(photoKey(available[0]), name)
+    if (credit) photoCredits.value.set(name, credit)
+    else photoCredits.value.delete(name)
   }
-  if (candidates.length) usedPhotos.add(candidates[0].split('?')[0])
-  attractionPhotos.value.set(name, candidates)
+  attractionPhotos.value.set(name, available)
 }
 
-const loadAttractionPhotos = async () => {
+async function reloadPhoto(name: string, exclude = '', retry = false) {
+  const plan = tripPlan.value
+  if (!plan) return
+  attractionPhotos.value.delete(name)
+  const { photos, credit } = await getAttractionPhotos(plan.city, name, exclude, retry)
+    .catch(() => ({ photos: [], credit: undefined }))
+  if (tripPlan.value === plan) setPhotos(name, photos, credit)
+}
+
+async function loadAttractionPhotos() {
   const plan = tripPlan.value
   if (!plan) return
   const unique = new Map(plan.days.flatMap(day => day.attractions.map(item => [item.name, item] as const)))
-  const results = await Promise.all(Array.from(unique.values(), async item => {
-    const selection = item.photo_verified && item.photos?.length
-      ? { photos: item.photos, credit: item.photo_credit }
-      : item.photo_verified === false ? { photos: [], credit: undefined } : await getAttractionPhotos(plan.city, item.name).catch(() => ({ photos: [], credit: undefined }))
-    return { name: item.name, ...selection }
-  }))
-  if (tripPlan.value !== plan) return
-  for (const { name, photos, credit } of results) {
-    if (credit) photoCredits.value.set(name, credit)
-    selectPhoto(name, photos.slice())
+  const missing: {name: string; exclude: string}[] = []
+  for (const item of unique.values()) {
+    const verified = item.photo_verified && item.photo_revision === 2
+    if (verified && item.photos?.length) {
+      setPhotos(item.name, item.photos, item.photo_credit)
+      if (attractionPhotos.value.get(item.name)?.length) continue
+    }
+    attractionPhotos.value.delete(item.name)
+    missing.push({ name: item.name, exclude: verified ? item.photos?.[0] ?? '' : '' })
+  }
+  // 已有照片直接显示。缺图景点分批补查，避免集中请求外部服务。
+  for (let i = 0; i < missing.length && tripPlan.value === plan; i += 2) {
+    await Promise.all(missing.slice(i, i + 2).map(({ name, exclude }) => reloadPhoto(name, exclude)))
   }
 }
 
-const handleImageError = (name: string, event: Event) => {
+function handleImageError(name: string, event: Event) {
   const photos = attractionPhotos.value.get(name)
-  if (photos?.[0] === (event.target as HTMLImageElement).getAttribute('src')) {
-    selectPhoto(name, photos.slice(1))
+  if (!photos?.length || photos[0] !== (event.target as HTMLImageElement).getAttribute('src')) return
+  setPhotos(name, photos.slice(1), photoCredits.value.get(name))
+  if (!attractionPhotos.value.get(name)?.length && !photoReloads.has(name)) {
+    photoReloads.add(name)
+    void reloadPhoto(name, photos[0])
   }
 }
 

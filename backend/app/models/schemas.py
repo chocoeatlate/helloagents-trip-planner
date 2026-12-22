@@ -183,6 +183,7 @@ class Attraction(BaseModel):
     image_url: Optional[str] = Field(default=None, description="图片URL")
     photo_source: Optional[str] = None
     photo_verified: bool = False
+    photo_revision: int = 0
     photo_credit: Optional[PhotoCredit] = None
     ticket_price: int | None = Field(None, ge=0, description="人均门票参考价，未核价为 null")
     ticket_basis: str = ""

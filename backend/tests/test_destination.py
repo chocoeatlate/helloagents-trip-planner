@@ -783,6 +783,48 @@ class DestinationTests(unittest.TestCase):
         self.assertEqual(result[0].name, "乙素食馆")
 
 
+class AttractionPhotoTests(unittest.TestCase):
+    def test_unsplash_search_expands_terms_and_visually_checks_later_results(self):
+        from app.services.attraction_photos import _unsplash_selection
+
+        photos = [
+            dict(
+                url=f"https://images.unsplash.com/photo-{idx}",
+                photographer=f"作者{idx}",
+                profile_url=f"https://unsplash.com/@author{idx}",
+                description="上海博物馆",
+                width=1600,
+                height=900,
+            )
+            for idx in range(8)
+        ]
+        with (
+            patch("app.services.attraction_photos.get_unsplash_service") as service,
+            patch("app.services.attraction_photos.rank_unsplash_photos") as rank,
+        ):
+            service.return_value.search_photos.side_effect = [[], photos]
+            rank.side_effect = [(), (photos[6]["url"],)]
+            selection = _unsplash_selection(
+                "上海", "上海博物馆东馆", "Shanghai Museum East", "images.unsplash.com/photo-0"
+            )
+            self.assertIn("East", service.return_value.search_photos.call_args_list[0].args[0])
+            self.assertIn(photos[6]["url"], [url for url, _ in rank.call_args.args[-1]])
+            self.assertEqual(rank.call_args.args[:2], ("上海", "上海博物馆东馆"))
+            self.assertEqual(selection.urls, (photos[6]["url"],))
+            self.assertEqual(selection.credit.photographer, "作者6")
+            self.assertNotIn(photos[0]["url"], [url for url, _ in rank.call_args_list[0].args[-1]])
+
+    def test_keeps_empty_if_no_source_contains_a_verified_photo(self):
+        from app.services.attraction_photos import _select_photos
+
+        with (
+            patch("app.services.attraction_photos._matching_places", return_value=[]),
+            patch("app.services.attraction_photos.get_unsplash_service") as service,
+        ):
+            self.assertEqual(_select_photos("上海", "无法核实的景点", "").urls, ())
+            service.assert_not_called()
+
+
 class HubTests(unittest.TestCase):
     def setUp(self):
         def row(name, code="150200", city="上海市"):

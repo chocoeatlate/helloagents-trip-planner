@@ -8,7 +8,7 @@ from math import comb
 
 from ..models.schemas import Budget, DayPlan, Hotel, TripPlan, TripRequest
 from .amap_service import MapUnavailable, get_amap_service, parse_amap_location, weekly_hours
-from .attraction_photos import find_attraction_place, select_attraction_photos
+from .attraction_photos import PHOTO_REVISION, find_attraction_place, select_attraction_photos
 from .trip_routes import meters, travel_leg
 from .ticket_prices import UncertainPrice, check_ticket_prices
 from .hotel_selection import proximity, recommend_hotels
@@ -80,7 +80,7 @@ def verified_place(city: str, name: str, include_photos: bool) -> dict:
             selection = None
         if selection and selection.urls and selection.source in ("amap", "unsplash"):
             details.update(photos=list(selection.urls), image_url=selection.urls[0], photo_verified=True,
-                           photo_source=selection.source, photo_credit=selection.credit)
+                           photo_source=selection.source, photo_credit=selection.credit, photo_revision=PHOTO_REVISION)
         else:
             details.update(photos=[], image_url=None, photo_verified=False, photo_source=None, photo_credit=None)
     return details

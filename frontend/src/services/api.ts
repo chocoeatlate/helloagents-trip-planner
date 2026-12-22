@@ -106,8 +106,8 @@ export async function reviewTrip(plan: TripPlan): Promise<TripPlan> {
 
 export default apiClient
 
-export async function getAttractionPhotos(city: string, name: string): Promise<{ photos: string[], credit?: PhotoCredit }> {
-  const { data } = await apiClient.get('/api/poi/photo', { params: { city, name } })
+export async function getAttractionPhotos(city: string, name: string, exclude = "", retry = false): Promise<{ photos: string[], credit?: PhotoCredit }> {
+  const { data } = await apiClient.get('/api/poi/photo', { params: { city, name, exclude, retry } })
   return { photos: data.data?.photo_urls ?? [], credit: data.data?.credit ?? undefined }
 }
 

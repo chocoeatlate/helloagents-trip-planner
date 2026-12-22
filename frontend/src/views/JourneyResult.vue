@@ -1,7 +1,4 @@
 <template>
-  <a-card v-if="data.explanations?.length" title="安排说明" :bordered="false" class="trip-card">
-    <p v-for="note in data.explanations" :key="note">{{ note }}</p>
-  </a-card>
   <a-card id="budget" title="目的地费用明细" :bordered="false" class="trip-card">
     <div class="totals">
       <span
