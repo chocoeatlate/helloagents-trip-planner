@@ -8,6 +8,7 @@ from .timetable import exposure, light_rain, weather_level, full_program
 from .travel_needs import matches_required, name_key
 from .trip_inspector import half_days
 from .trip_routes import meters
+from .meal_settings import MEALS
 from .sight_filter import sight_score
 
 
@@ -22,8 +23,7 @@ def _visit_minutes(label):
 
 def _meals(half):
     # 保留正常餐费，不用虚低的价格使行程通过预算检查。推荐门店在排程后由高德查询。
-    reservations = [("breakfast", "早餐", 15), ("lunch", "午餐", 35), ("dinner", "晚餐", 50)]
-    return [Meal(type=t, name=name, estimated_cost=price) for t, name, price in reservations
+    return [Meal(type=t, name=name, estimated_cost=price) for t, (name, _, price) in MEALS.items()
             if not half or t == "lunch"]
 
 
@@ -73,6 +73,7 @@ def alternative_plans(request, rules, forecast, catalog, unavailable=None, *, wi
     if len(points) < sum(targets):
         return
     seen = set()
+    priority = {name: index for index, name in enumerate(points)}
     for anchor in points:
         stops = [[] for _ in dates]
         # 每份备选返回后检查员会更新此集合。保留必去地点，其他地点不反复试同一个错误。
@@ -126,7 +127,7 @@ def alternative_plans(request, rules, forecast, catalog, unavailable=None, *, wi
                         must_fill or (_visit_minutes(labels[s]) <= free[i] and distance(i, s) <= 3000))]
                     if not options:
                         break
-                    chosen = min(options, key=lambda s: (distance(i, s), _visit_minutes(labels[s])))
+                    chosen = min(options, key=lambda s: (distance(i, s) // 600, priority[s], _visit_minutes(labels[s])))
                     add(i, chosen)
         if any(len(group) < goal for group, goal in zip(stops, targets)):
             continue

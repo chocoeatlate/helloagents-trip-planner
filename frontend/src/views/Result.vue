@@ -382,7 +382,6 @@
                     <a :href="'https://uri.amap.com/marker?position=' + day.hotel.location.longitude + ',' + day.hotel.location.latitude + '&name=' + encodeURIComponent(day.hotel.name)"
                         target="_blank" rel="noopener noreferrer">在高德查看 ↗</a>
                   </a-descriptions-item>
-                  <a-descriptions-item label="预订">{{ legacyHotel ? '历史行程，请核对原订单' : '推荐酒店，房价和余房待确认' }}</a-descriptions-item>
                   <a-descriptions-item :label="tripPlan.journey ? '每间每晚' : '人均每晚预估'">{{ day.hotel.estimated_cost == null ? '待核价' : '¥' + day.hotel.estimated_cost }}</a-descriptions-item>
                   <a-descriptions-item v-if="day.hotel.rating" label="评分">{{ day.hotel.rating }}⭐</a-descriptions-item>
                   <a-descriptions-item v-if="day.hotel.distance && !checking && !reviewError" label="选址参考" :span="2">{{ day.hotel.distance }}</a-descriptions-item>

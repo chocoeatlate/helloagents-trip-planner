@@ -45,7 +45,7 @@
       <div v-else>{{ line.title === '抵达' ? '行程开始' : '行程截止' }} · 不安排接驳</div>
     </section>
     <section v-if="plan.hotel_nights">
-      <strong>{{ hotel?.name }} · {{ legacyHotel ? '历史行程' : '推荐酒店，未预订' }}</strong>
+      <strong>{{ hotel?.name }} · {{ legacyHotel ? '历史住宿' : '住宿安排' }}</strong>
       <div>
         <p>{{ hotel?.address || '地址待确认' }} · 高德地图</p>
         {{ data.checkin_day }} 入住 → {{ data.checkout_day }} 退房 · {{ input.guests }} 人 ·
@@ -53,7 +53,7 @@
       </div>
       <p>
         每间每晚 {{ amount(hotel?.estimated_cost ?? null) }} ·
-        {{ legacyHotel ? '历史记录，请自行核对' : '规划估算，余房待确认' }}
+        {{ legacyHotel ? '历史记录，请自行核对' : '规划估算' }}
       </p>
       <template v-if="data.hotel_arrival && data.hotel_departure">
         <p>

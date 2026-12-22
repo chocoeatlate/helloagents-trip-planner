@@ -12,24 +12,26 @@ from .travel_needs import GROUPS
 
 def proximity(point: Location, days: list[DayPlan], center: Location | None) -> tuple[float, str]:
     """直线距离用于门店初筛。真实往返时间、路费仍由路线接口核算。"""
-    distances = [meters(point, a.location) for d in days for a in d.attractions]
+    daily = [[meters(point, a.location) for a in day.attractions] for day in days if day.attractions]
+    distances = [distance for day in daily for distance in day]
     ends = [meters(point, a.location) for d in days if d.attractions for a in (d.attractions[0], d.attractions[-1])]
     if not distances:
         if center:
             distance=meters(point,center)
-            return 1/(1+distance/3000),f"距城市行政中心约 {distance/1000:.1f} 公里"
+            return 1/(1+distance/3000),f"距高德城市中心点约 {distance/1000:.1f} 公里"
         return 0.0,"按抵离接驳选址"
     close = sum(m <= 3000 for m in distances)
     # 近距离覆盖占主导。使用平滑衰减，避免偏远的单个景区把酒店拉离市区。
     def near(values):
         return sum(1 / (1 + m / 3000) for m in values) / len(values)
 
-    score = 0.40 * close / len(distances) + 0.24 * near(distances) + 0.16 * near(ends)
-    note = f"直线 3 公里内有 {close}/{len(distances)} 个行程景点"
+    day_coverage = sum(any(m <= 3000 for m in day) for day in daily) / len(daily)
+    score = 0.40 * close / len(distances) + 0.16 * day_coverage + 0.10 * near(distances) + 0.08 * near(ends)
+    note = f"直线 3 公里内覆盖 {close}/{len(distances)} 个行程景点"
     if center:
         distance = meters(point, center)
-        score += 0.20 / (1 + distance / 4000)
-        note += f"，距城市行政中心约 {distance/1000:.1f} 公里"
+        score += 0.26 / (1 + distance / 4000)
+        note += f"，距高德城市中心点约 {distance/1000:.1f} 公里"
     return score, note
 
 
@@ -42,7 +44,7 @@ def _catalog(plan: TripPlan, preference: str, center: Location | None, hubs=()):
     middle = Location(longitude=median(p.longitude for p in points), latitude=median(p.latitude for p in points))
     dense = max(points, key=lambda p: proximity(p, plan.days, center)[0])
     anchors = [dense]
-    for point in (middle, center):
+    for point in (center, middle):
         if point and all(meters(point, old) > 800 for old in anchors):
             anchors.append(point)
 
@@ -87,7 +89,8 @@ def _catalog(plan: TripPlan, preference: str, center: Location | None, hubs=()):
     tags = plan.original_request._profile.hotels if plan.original_request else []
     if preference=="其他":
         preference = tags[0] if tags else "酒店"
-    for keyword in dict.fromkeys([*tags[:2], preference, "经济型酒店", "青年旅舍"]):
+    keywords = dict.fromkeys([*tags[:1], preference, "经济型酒店"])
+    for keyword in keywords:
         try:
             collect(nearby_places(plan.city, middle, "100000", 7000, keyword))
         except ValueError:

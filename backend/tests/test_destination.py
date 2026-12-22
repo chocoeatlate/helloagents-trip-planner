@@ -251,7 +251,11 @@ class DestinationTests(unittest.TestCase):
                 type="餐饮服务;中餐厅",
                 cityname=req.city,
                 location="120.101,30.1",
-                biz_ext={"rating": "4.7", "cost": "20"},
+                biz_ext={
+                    "rating": "4.7",
+                    "cost": "20",
+                    "open_time": "20:00-22:00" if i == 1 else "07:00-22:00",
+                },
             )
             for i in range(5)
         ]
@@ -259,10 +263,6 @@ class DestinationTests(unittest.TestCase):
         with (
             patch("app.services.dining.restaurant_choices", new=restaurant_choices),
             patch("app.services.dining.nearby_places", return_value=shops),
-            patch(
-                "app.services.dining.weekly_hours",
-                side_effect=lambda uid: "20:00-22:00" if uid == "1" else "07:00-22:00",
-            ),
             patch("app.services.trip_routes.travel_leg", side_effect=AssertionError("无需查询餐厅路线")),
         ):
             attach_dining(req.city, p.days, req, p.constraints)
@@ -391,6 +391,64 @@ class DestinationTests(unittest.TestCase):
             DestinationRequest.model_validate(dict(request().model_dump(), pace="特种兵")).pace, "充实"
         )
 
+    def test_meals_are_budgeted_and_limited_by_travel_bounds(self):
+        req = request("12:00", "18:10", people=2)
+        plan = self.generate(req, [[PARK]], [PARK])
+        meals = plan.days[0].meals
+        self.assertEqual(
+            [(m.type, m.minutes, m.estimated_cost) for m in meals],
+            [("lunch", 60, 80), ("dinner", 70, 80)],
+        )
+        food = next(line for line in plan.journey["costs"]["lines"] if line["category"] == "food")
+        self.assertEqual((food["each"], food["group"]), (160, 320))
+
+    def test_hotel_ranking_prefers_city_center_with_multiday_coverage(self):
+        from app.services.hotel_selection import proximity
+
+        p = self.generate(request(overnight=True), [[PARK], [MUSEUM]])
+        p.days[0].attractions[0].location = Location(longitude=120.0, latitude=30.0)
+        p.days[1].attractions[0].location = Location(longitude=120.042, latitude=30.0)
+        center = Location(longitude=120.02, latitude=30.0)
+        edge = Location(longitude=120.001, latitude=30.0)
+        central_score, _ = proximity(center, p.days, center)
+        edge_score, _ = proximity(edge, p.days, center)
+        self.assertGreater(central_score, edge_score)
+
+    def test_landmark_class_and_rating_rank_before_generic_sights(self):
+        req = request()
+        rules = self.generate(req, [[PARK]]).constraints
+        rows = [
+            dict(
+                id="regular",
+                name="街心公园",
+                type="风景名胜;公园广场",
+                cityname=req.city,
+                location="120.1,30.1",
+                biz_ext={"rating": "4.1"},
+            ),
+            dict(
+                id="landmark",
+                name="府城古迹",
+                type="风景名胜;国家级景点",
+                cityname=req.city,
+                location="120.2,30.2",
+                biz_ext={"rating": "4.8"},
+            ),
+            dict(
+                id="unknown",
+                name="滨河绿地",
+                type="风景名胜;公园广场",
+                cityname=req.city,
+                location="120.3,30.3",
+            ),
+        ]
+        with patch("app.services.travel_needs.search_amap_places", return_value=rows) as search:
+            result = candidates(req, [], rules, None, extra_terms=["风景名胜"])
+        search.assert_called_once()
+        self.assertEqual(result[0]["地点"], "府城古迹")
+        self.assertEqual(result[0]["高德评分"], 4.8)
+        self.assertNotIn("高德评分", next(row for row in result if row["地点"] == "滨河绿地"))
+
     def test_budget_overrun_and_unknown_prices(self):
         req = request(overnight=True)
         req.budget_limit = 150
@@ -407,7 +465,7 @@ class DestinationTests(unittest.TestCase):
 
     def test_no_model_ticket_used_in_budget(self):
         req = request()
-        req.budget_limit = 150
+        req.budget_limit = 180
         raw = json.dumps(
             dict(
                 city=req.city,
@@ -434,7 +492,7 @@ class DestinationTests(unittest.TestCase):
         req.free_text_input = "中午十二点去甲博物馆，参观一小时"
         plan = self.generate(req, [[MUSEUM]], [MUSEUM])
         self.assertEqual(plan.days[0].attractions[0].visit_start, "12:00")
-        self.assertFalse(any(m.type == "lunch" for m in plan.days[0].meals))
+        self.assertEqual(plan.days[0].meals[0].start_time, "13:00")
         req = request("11:00", "17:00")
         req.free_text_input = "中午十一点半去甲博物馆，参观半小时"
         plan = self.generate(req, [[MUSEUM]], [MUSEUM])

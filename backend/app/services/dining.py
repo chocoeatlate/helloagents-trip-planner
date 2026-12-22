@@ -5,7 +5,7 @@ from collections import Counter
 from math import ceil, isfinite
 
 from ..models.schemas import DayPlan, Restaurant
-from .amap_service import nearby_places, parse_amap_location, same_city, weekly_hours
+from .amap_service import nearby_places, parse_amap_location, same_city
 from .trip_routes import meters
 from .travel_needs import GROUPS, food_conflict
 from .timetable import windows as dated_hours
@@ -41,15 +41,13 @@ def _serves(hours: str, meal: str, when="", duration=0, day="") -> bool:
 
 def restaurant_choices(city, point, meal, allowance, excluded, request=None, constraints=None, when="", duration=0, day="") -> list[Restaurant]:
     types = "050100|050200|050300|050400"
-    searches = [(types, 1200, ""), (types, 3000, "")]
+    searches = [(types, 1000, "")]
     if meal == "breakfast":
-        searches.insert(0, ("050000", 1500, "早餐"))
+        searches.insert(0, ("050000", 1000, "早餐"))
     elif meal == "snack":
-        searches.insert(0, ("050000", 1200, "小吃"))
-    else:
-        searches.insert(1, ("050100|050300", 1500, ""))
+        searches.insert(0, ("050000", 1000, "小吃"))
     if request and request._profile.dining and meal in ("lunch","dinner"):
-        searches.insert(0,("050000",1200,request._profile.dining[0]))
+        searches.insert(0,("050000",1000,request._profile.dining[0]))
     candidates = {}
     for category, radius, keyword in searches:
         try:
@@ -80,7 +78,7 @@ def restaurant_choices(city, point, meal, allowance, excluded, request=None, con
                 continue
             price, rating = _positive(info.get("cost")), _positive(info.get("rating"))
             # 没有评分时不把门店标成高分推荐，排除明显偏离本餐预算的高价店。
-            if rating is None or not 4.2 <= rating <= 5 or (price and price > max(allowance * 2, allowance + 25)):
+            if rating is None or not 4.2 <= rating <= 5 or (price and price > max(allowance * 1.25, allowance + 10)):
                 continue
             area = row.get("business_area")
             area = re.split(r"[|;,，、]", area)[0].strip() if isinstance(area, str) else ""
@@ -117,11 +115,8 @@ def restaurant_choices(city, point, meal, allowance, excluded, request=None, con
     brands = set()
     for _, restaurant in sorted(candidates.values(), key=lambda pair: -pair[0])[:12]:
         if when and day:
-            # 推荐不产生导航路段。已知营业时段需覆盖餐段，未知则由用户确认。
-            hours = weekly_hours(restaurant.poi_id) or restaurant.hours
-            if not _serves(hours, meal, when, duration, day):
-                continue
-            restaurant.hours = hours if dated_hours(hours,day) is not None else ""
+            # 复用周边查询返回的营业信息。数据未提供时保留待确认标记。
+            restaurant.hours = restaurant.hours if dated_hours(restaurant.hours, day) is not None else ""
         brand = re.split(r"[（(]", restaurant.name)[0]
         if brand in brands:
             continue
@@ -146,14 +141,16 @@ def attach_dining(city: str, days: list[DayPlan], request=None, constraints=None
             index = 0 if meal.type == "breakfast" else last if meal.type == "dinner" else last // 2
             if meal.start_time:
                 index = meal.stop_index
-            if not 0 <= index < len(day.attractions):
+            stop = day.attractions[index] if 0 <= index < len(day.attractions) else None
+            name = stop.name if stop else meal.area
+            location = stop.location if stop else meal.location
+            if not location:
                 meal.area = "自行安排"
                 meal.restaurants = []
                 meal.business_area = ""
                 continue
-            stop = day.attractions[index]
-            meal.area = stop.name
-            meal.restaurants = restaurant_choices(city, stop.location, meal.type, meal.estimated_cost, used,
+            meal.area = name
+            meal.restaurants = restaurant_choices(city, location, meal.type, meal.estimated_cost, used,
                                                   request, constraints, meal.start_time, meal.minutes, day.date)
             used.update(item.poi_id for item in meal.restaurants)
             # 部分高德商圈覆盖多条街道，须有门店名、地址或景点名佐证。
@@ -161,5 +158,5 @@ def attach_dining(city: str, days: list[DayPlan], request=None, constraints=None
             area, count = areas.most_common(1)[0] if areas else ("", 0)
             label = area.removesuffix("商圈")
             supported = any(label in r.name or label in r.address for r in meal.restaurants)
-            meal.business_area = label if (count >= 2 and len(label) >= 2 and not stop.name.endswith("商圈")
-                                           and (label in stop.name or supported)) else ""
+            meal.business_area = label if (count >= 2 and len(label) >= 2 and not name.endswith("商圈")
+                                           and (label in name or supported)) else ""

@@ -32,10 +32,10 @@ min_places 和 max_places 只在明确要求每天最少、最多或单日指定
 
 REVIEW_PROMPT = """你是独立行程复核智能体。核对原始需求和所有追加意见（最新优先）与最终行程事实是否一致。
 逐项核查必去与排除项、全部偏好、同行人、餐饮禁忌、天气、开放时段、预算与每天用时。只用提供的证据。
-以实际时间及游览时段为准，早上、下午、晚上都列有实际游览时即视为时段完整，不设每时段额外时长门槛。仅当用户在文字中明确指定半天时，游览、交通和等候合计至多240分钟，另外可留一餐60分钟。直接比较扣除用餐后的时间和上限，不为凑数增加地点。
+以实际时间及游览时段为准，早上、下午、晚上都列有实际游览时即视为时段完整，不设每时段额外时长门槛。仅当用户在文字中明确指定半天时，游览和市内通勤合计至多240分钟，仍按抵离边界安排合适餐次，不为凑数增加地点。
 住宿偏好仅参与排序，除非用户明确要求必须住某档次，否则不要仅因不同档次或用餐前等候而退回。
 核实景点符合用户偏好且具有当地特色，不把交通设施或普通住宅、写字楼当作游览点。以节奏和实际时段为准，休息和自由活动是合理安排，除用户明确指定外不要求每个时段都游览。
-填写抵离时间时，以目的地时间线为准。严格检查抵离边界和游览截止时间，游览截止后仅允许用餐、休息和交通。抵离日按剩余时间允许减少或取消景点和餐次。早餐07:00至09:00，午餐11:00至13:00，晚餐17:00至19:00。
+填写抵离时间时，以目的地时间线为准。严格检查抵离边界和游览截止时间，游览截止后仅允许用餐、休息和交通。根据抵离时间核对经过的餐窗。早餐一般在07:00至09:00，午餐11:00至13:00，晚餐17:00至19:00。需要接驳或有预约时，允许在邻近的可用时间补排。人均早餐30元、午餐80元、晚餐80元。
 未填抵达地点则从酒店或第一项活动直接开始；未填离开地点则末站结束，绝不要求安排额外接驳。抵达至离开的时间都需有安排。无法游览的时段可安排休息或自由活动，夜间可以安排在酒店休息。无住宿一日游无须酒店。过夜时抵达后先到酒店，末日从最后一个景点回酒店，再从酒店去指定枢纽。入住退房按即时办理，不核减游览时间，不因没有等待入住、寄存或办理手续的独立时段退回。酒店为推荐，实际办理条件待核实。核对自定义偏好及其提取条件，区分硬约束与偏好。包车按实际用车日全团计费，单段不另计费。
 仅核算目的地内费用。costs.subtotal 是全团金额，costs.per_person 和 budget.total 是人均，金额按同行人数折算，不将人均与全团直接比较。进出站、值机预留是估算。酒店办理不计时。未确认房价与服务政策不能当作已核实。
 逐日检查真实性和可达性。核对景点、酒店和推荐餐厅的高德名称、类别、坐标及来源；过夜行程每天从酒店出发并回到酒店，另核对首末日接驳。用餐地点是附近区域，允许到景点附近先吃饭再开始游览。仅推荐景点附近的备选门店，不要求固定家数，路线和用时不计入餐厅绕行，不因无门店、未知营业时段或没有步行路线退回。
@@ -203,6 +203,28 @@ def search_terms(request, forecast, rules):
     return list(dict.fromkeys(terms))
 
 
+def sight_popularity(row):
+    """使用地图记录已有的景区等级与评分。未知数据保持未知。"""
+    info = row.get("biz_ext")
+    rating = info.get("rating") if isinstance(info, dict) else None
+    try:
+        rating = float(rating)
+    except (TypeError, ValueError):
+        rating = None
+    if rating is not None and not 0 < rating <= 5:
+        rating = None
+    category = str(row.get("type") or "")
+    marker = info.get("level") if isinstance(info, dict) else ""
+    evidence = category + " " + (marker if isinstance(marker, str) else "")
+    if "世界遗产" in evidence or re.search(r"(?<![A-Z0-9])5A(?![A-Z0-9])", evidence):
+        grade = 3
+    elif "国家级" in evidence or re.search(r"(?<![A-Z0-9])4A(?![A-Z0-9])", evidence):
+        grade = 2
+    else:
+        grade = 0
+    return grade, rating
+
+
 def candidates(request, forecast, rules, previous, *, extra_terms=None):
     terms = list(extra_terms) if extra_terms is not None else search_terms(request, forecast, rules)
     if previous:
@@ -227,11 +249,19 @@ def candidates(request, forecast, rules, previous, *, extra_terms=None):
             matches_theme = any(re.search(THEMES[p], name + kind) for p in request.preferences if p in THEMES)
             requested = any(matches_required(t, name) for t in rules.required)
             custom_match=any(t in name+kind for t in rules.profile.sights)
-            priority = (requested, weight + 2 * matches_theme + 4 * custom_match + (term in rules.profile.sights), weight, bool(row.get("photos")))
+            grade, rating = sight_popularity(row)
+            preference = 2 * matches_theme + 4 * custom_match + (term in rules.profile.sights)
+            priority = (requested, weight + grade + preference + 2 * ((rating or 0) >= 4.5),
+                        grade, rating or 0, bool(row.get("photos")))
             if name in result and result[name][0] >= priority:
                 continue
-            result[name] = (priority, {"地点": name, "类别": kind, "检索词": term,
-                                     "区域": row.get("adname") or "", "坐标": row.get("location") or ""})
+            place = {"地点": name, "类别": kind, "检索词": term,
+                     "区域": row.get("adname") or "", "坐标": row.get("location") or ""}
+            if rating is not None:
+                place["高德评分"] = rating
+            if grade:
+                place["重点景区"] = True
+            result[name] = (priority, place)
     if failed and not result and extra_terms is None:
         from .amap_service import MapUnavailable
         raise MapUnavailable("景点查询暂时不可用")

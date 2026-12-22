@@ -1,11 +1,12 @@
 """以真实到达时刻和逆推的离站时刻限定本地活动。"""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
 from ..models.schemas import Meal
 from .amap_service import MapUnavailable
 from .connections import event, latest_departure, minutes, moment, plus, stamp
+from .meal_settings import FLEXIBLE_WINDOWS, MEAL_WINDOWS, MEALS, MINIMUM_MEAL_MINUTES
 from .schedule_rules import (
     daily_bounds,
     required_name,
@@ -25,16 +26,10 @@ from .travel_needs import matches_required
 from .trip_inspector import ReviewError, half_days
 from .trip_routes import for_party, meters
 
-MEALS = {"breakfast": ("早餐", 30, 15), "lunch": ("午餐", 60, 35), "dinner": ("晚餐", 60, 50)}
-MEAL_WINDOWS = {
-    "breakfast": ("07:00", "09:00"),
-    "lunch": ("11:00", "13:00"),
-    "dinner": ("17:00", "19:00"),
-}
 
-
-def meal_bounds(day, kind):
-    return tuple(moment(day, clock) for clock in MEAL_WINDOWS[kind])
+def meal_bounds(day, kind, flexible=False):
+    windows = FLEXIBLE_WINDOWS if flexible else MEAL_WINDOWS
+    return tuple(moment(day, clock) for clock in windows[kind])
 
 
 @dataclass
@@ -50,6 +45,10 @@ class Window:
     direct: bool = False
     allow_visits: bool = True
     visit_end: datetime | None = None
+    meal_lengths: dict[str, int] = field(default_factory=dict)
+
+    def meal_minutes(self, kind):
+        return self.meal_lengths.get(kind, MEALS[kind][1])
 
     @property
     def capacity(self):
@@ -58,10 +57,10 @@ class Window:
     @property
     def available(self):
         # 离开前仍可用餐、回酒店和接驳，但不能把这段时间用于游览。
-        usable = self.capacity - sum(MEALS[k][1] for k in self.meals)
+        usable = self.capacity - sum(self.meal_minutes(k) for k in self.meals)
         if self.visit_end:
             usable = min(usable, minutes(self.start, self.visit_end))
-        return max(0, usable)
+        return max(0, min(240, usable) if self.half else usable)
 
     def facts(self):
         return dict(
@@ -82,6 +81,7 @@ def build_windows(req, choice):
     j, hotel = req.journey, choice.hotel
     overnight = not j.no_stay
     first = choice.start.date().isoformat()
+    arrival, departure = j.bounds(req.start_date, req.end_date)
     windows = []
     for index in range(req.travel_days):
         date = (moment(req.start_date, "00:00") + timedelta(days=index)).date().isoformat()
@@ -104,10 +104,13 @@ def build_windows(req, choice):
         if date == choice.last:
             limit = choice.end
             if overnight:
-                # 从酒店出发并在接驳前回到酒店。入住、退房仅为时点，不占用游览时间。
-                start = min(
-                    limit, plus(midnight, earliest) if earliest is not None else moment(date, "08:00")
-                )
+                start = plus(midnight, earliest) if earliest is not None else moment(date, "08:00")
+                breakfast_start, breakfast_end = meal_bounds(date, "breakfast")
+                overlap = minutes(max(breakfast_start, arrival), min(breakfast_end, departure))
+                if earliest is None and overlap >= MINIMUM_MEAL_MINUTES["breakfast"]:
+                    breakfast_length = min(overlap, MEALS["breakfast"][1])
+                    start = min(start, max(moment(date, "06:30"), plus(limit, -breakfast_length)))
+                start = min(limit, start)
             elif choice.direct:
                 finish, direct = choice.exit, True
             end = limit if direct and start >= end else min(end, limit)
@@ -116,30 +119,17 @@ def build_windows(req, choice):
             start = min(end, max(start, plus(midnight, earliest))) if end >= start else start
         if latest is not None:
             end = min(end, plus(midnight, latest))
-        if half:
-            if (
-                "下午" in " ".join([req.free_text_input or "", *req.revisions])
-                and end.hour >= 15
-                and start < moment(date, "13:00")
-            ):
-                start = max(start, moment(date, "13:00"))
-            end = min(end, plus(start, 300))
         end = max(start, end)
         late = start >= moment(date, "21:00") or end <= moment(date, "07:30")
         if date == first and choice.start.hour >= 22 and not direct:
             end = start
         normal = date != first and date != choice.last and not half
-        meals = []
+        meal_lengths = {}
         for kind, (_, length, _) in MEALS.items():
             begins, closes = meal_bounds(date, kind)
-            if (not half or kind != "breakfast") and plus(max(start, begins), length) <= min(
-                end, closes
-            ):
-                meals.append(kind)
-                if half:
-                    break
-        if half and not meals:
-            end = min(end, plus(start, 240))
+            overlap = minutes(max(begins, arrival), min(closes, departure))
+            if overlap >= MINIMUM_MEAL_MINUTES[kind]:
+                meal_lengths[kind] = min(length, overlap)
         windows.append(
             Window(
                 date,
@@ -149,10 +139,11 @@ def build_windows(req, choice):
                 finish,
                 half,
                 normal,
-                meals,
+                list(meal_lengths),
                 direct,
                 not late,
                 end,
+                meal_lengths,
             )
         )
     return windows
@@ -239,7 +230,7 @@ def orders(inspector, day, required, editing, req, rules, window):
             )[:8]
 
 
-def place_day(req, day, window, order, inspector, rules):
+def place_day(req, day, window, order, inspector, rules, *, flexible=False):
     current = window.start
     # 未指定抵达点的无住宿行程从第一处实际活动开始，不生成虚拟接驳。
     previous = window.origin or (order[0] if order else window.finish)
@@ -298,18 +289,24 @@ def place_day(req, day, window, order, inspector, rules):
             events.append(event(current, target, title, "规划预留"))
             current = target
 
-    def eat(kind, index, *, skip_conflict=False):
+    def bounds(kind):
+        return meal_bounds(day.date, kind, flexible)
+
+    def eat(kind, index, *, at_latest=None):
         nonlocal current
         if kind not in pending:
             return
-        label, length, amount = MEALS[kind]
-        begins, closes = meal_bounds(day.date, kind)
+        label, _, amount = MEALS[kind]
+        length = window.meal_minutes(kind)
+        begins, closes = bounds(kind)
+        if at_latest is not None:
+            closes = min(closes, at_latest)
         latest = plus(min(closes, window.end), -length)
         if max(current, begins) > latest:
-            if skip_conflict:
-                pending.remove(kind)
-                return
             raise ReviewError(label + "无法在用餐时段完成，请调整游览顺序或留出用餐时间。")
+        preferred, _ = meal_bounds(day.date, kind)
+        if flexible and max(current, preferred) <= latest:
+            begins = preferred
         wait(begins)
         # 餐前先抵达首个景点所在区域，复用原接驳；若赶不上饭点则就地自行安排。
         if index < 0 and order and not sights:
@@ -321,7 +318,8 @@ def place_day(req, day, window, order, inspector, rules):
             type=kind,
             minutes=length,
             start_time=current.strftime("%H:%M"),
-            area=previous.name if index >= 0 else "自行安排",
+            area=previous.name if previous else "自行安排",
+            location=previous.location if previous else None,
             stop_index=index,
             estimated_cost=amount,
             allowance=amount,
@@ -331,7 +329,7 @@ def place_day(req, day, window, order, inspector, rules):
             event(
                 current,
                 plus(current, length),
-                f"{label} · {previous.name}附近" if index >= 0 else f"{label} · 自行安排",
+                f"{label} · {previous.name}附近" if previous else f"{label} · 自行选择",
                 "时间和餐费预留",
             )
         )
@@ -340,15 +338,19 @@ def place_day(req, day, window, order, inspector, rules):
 
     fixed_first = order and visit_limit(req, required_name(order[0], rules) or order[0].name)
     for kind in MEALS:
-        if current < meal_bounds(day.date, kind)[0]:
+        if current < bounds(kind)[0]:
             continue
         if (
             fixed_first
             and fixed_first.exact
-            and plus(current, MEALS[kind][1]) > plus(midnight, fixed_first.start)
+            and plus(current, window.meal_minutes(kind)) > plus(midnight, fixed_first.start)
         ):
             continue
-        eat(kind, -1)
+        eat(
+            kind,
+            -1,
+            at_latest=plus(midnight, fixed_first.start) if fixed_first and fixed_first.exact else None,
+        )
     for i, item in enumerate(order):
         if i:
             wait(plus(current, rest_minutes(req)), "休息")
@@ -376,15 +378,15 @@ def place_day(req, day, window, order, inspector, rules):
         for kind in MEALS:
             if kind not in pending:
                 continue
-            begins, closes = meal_bounds(day.date, kind)
-            meal_end = plus(max(current, begins), MEALS[kind][1])
+            begins, closes = bounds(kind)
+            meal_end = plus(max(current, begins), window.meal_minutes(kind))
             latest = min(closes, window.end)
             visit_start = max(opening, current)
             visit_end = plus(visit_start, item.visit_duration)
             fits_while_waiting = meal_end <= visit_start
-            meal_due = visit_end > plus(latest, -MEALS[kind][1])
+            meal_due = visit_end > plus(latest, -window.meal_minutes(kind))
             if meal_end <= latest and (fits_while_waiting or (meal_due and not limit.exact)):
-                eat(kind, i)
+                eat(kind, i, at_latest=visit_start if fits_while_waiting else None)
         wait(plus(midnight, limit.start), "等候指定游览时段")
         note = "开放时段待向景区确认"
         if slots is not None:
@@ -436,18 +438,13 @@ def place_day(req, day, window, order, inspector, rules):
         )
         events.append(event(current, end, item.name, item.duration_basis, poi_id=item.poi_id))
         current = end
-        if limit.exact:
-            # 固定预约可能覆盖整段餐窗。后续补排仍须检查实际餐窗。
-            for kind in tuple(pending):
-                if plus(current, MEALS[kind][1]) > meal_bounds(day.date, kind)[1]:
-                    pending.remove(kind)
     for kind in window.meals:
         if kind not in pending:
             continue
         # 若原地等到饭点再吃会赶不上离开，先走完末段。餐次仍保留全长，不虚构店铺。
-        earliest, _ = meal_bounds(day.date, kind)
+        earliest, _ = bounds(kind)
         if sights and window.finish and current < earliest and previous.poi_id != window.finish.poi_id:
-            after_meal = plus(earliest, MEALS[kind][1])
+            after_meal = plus(earliest, window.meal_minutes(kind))
             remaining = minutes(after_meal, window.end)
             if remaining <= 0:
                 move(window.finish)
@@ -465,11 +462,7 @@ def place_day(req, day, window, order, inspector, rules):
                     or for_party(leg, req.journey.people, req._profile.taxi_wait).minutes > remaining
                 ):
                     move(window.finish)
-        eat(
-            kind,
-            -1 if previous is window.finish else len(sights) - 1,
-            skip_conflict=not window.normal or bool(fixed_first and fixed_first.exact),
-        )
+        eat(kind, -1 if previous is window.finish else len(sights) - 1)
     if window.finish and (
         sights or window.direct or window.origin and window.origin.poi_id != window.finish.poi_id
     ):
@@ -478,7 +471,7 @@ def place_day(req, day, window, order, inspector, rules):
         raise ReviewError("来不及完成用餐、游览和接驳，请调整离开时间或减少景点")
     used = minutes(window.start, current)
     meal_time = sum(m.minutes for m in meals)
-    if window.half and used - meal_time > 240:
+    if window.half and sum(a.visit_duration for a in sights) + sum(l.minutes for l in legs) > 240:
         raise ReviewError("半天行程超过四小时活动上限")
     route = []
     for point in (window.origin, *sights, window.finish):
@@ -502,6 +495,15 @@ def place_day(req, day, window, order, inspector, rules):
         )
     )
     return result, events
+
+
+def schedule_day(req, day, window, order, inspector, rules):
+    try:
+        return place_day(req, day, window, order, inspector, rules)
+    except ReviewError:
+        if not window.meals:
+            raise
+        return place_day(req, day, window, order, inspector, rules, flexible=True)
 
 
 def schedule_local(req, plan, windows, inspector, editing):
@@ -576,12 +578,10 @@ def schedule_local(req, plan, windows, inspector, editing):
                     shorter = replace(w, end=preferred, visit_end=preferred)
                     try:
                         result, local = place_day(req, day, shorter, order, inspector, plan.constraints)
-                        if len(result.meals) < len(w.meals):
-                            raise ReviewError("缩短的时段无法安排原餐次")
                     except ReviewError:
-                        result, local = place_day(req, day, w, order, inspector, plan.constraints)
+                        result, local = schedule_day(req, day, w, order, inspector, plan.constraints)
                 else:
-                    result, local = place_day(req, day, w, order, inspector, plan.constraints)
+                    result, local = schedule_day(req, day, w, order, inspector, plan.constraints)
             except ReviewError as e:
                 fault = str(e)
                 continue
@@ -599,23 +599,6 @@ def schedule_local(req, plan, windows, inspector, editing):
             events.extend(local)
             break
         else:
-            # 极短的停留必须先保证能从抵达点去离开点，不为凑餐次挤掉必要路程。
-            if not w.direct or required or (editing and day.attractions) or not w.origin:
-                raise ReviewError(fault)
-            for keep in range(len(w.meals), -1, -1):
-                try:
-                    result, local = place_day(
-                        req, day, replace(w, meals=w.meals[:keep]), (), inspector, plan.constraints
-                    )
-                except ReviewError as exc:
-                    fault = str(exc)
-                    continue
-                if w.allow_visits and w.available >= 180 and result.used_minutes + 90 <= w.capacity:
-                    raise ReviewError(fault)
-                selected.append(result)
-                events.extend(local)
-                break
-            else:
-                raise ReviewError(fault)
+            raise ReviewError(fault)
     plan.days = selected
     return events

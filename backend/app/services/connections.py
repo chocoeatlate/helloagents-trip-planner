@@ -424,7 +424,7 @@ class LocalAccess:
             first.isoformat(),
             last.isoformat(),
             nights,
-            rank * 15 + burden,
+            rank * 60 + burden,
             self.entry,
             self.exit,
             direct,
