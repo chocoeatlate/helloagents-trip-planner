@@ -104,7 +104,7 @@
                   <span class="info-value">{{ tripPlan.journey.arrival.replace('T', ' ') }} 至 {{ tripPlan.journey.departure.replace('T', ' ') }}</span>
                   <span class="cost-note">可通过“重新规划”调整行程</span>
                 </div>
-                <div class="cost-note" v-if="tripPlan.original_request?.pace">行程节奏 · {{ tripPlan.original_request.pace }}</div>
+                <div class="cost-note" v-if="tripPlan.original_request?.pace">行程节奏 · {{ tripPlan.original_request.pace === '充实' ? '特种兵' : tripPlan.original_request.pace }}</div>
                 <div class="cost-note" v-if="companions">同行 · {{ companions }}</div>
                 <div v-if="!tripPlan.journey" class="info-item">
                   <span class="info-label">📅 日期:</span>

@@ -283,13 +283,42 @@ class Choice:
     direct: bool
 
 
-# 按枢纽类型估算出站及进站到上车的用时。
+# 按枢纽类型估算出站及进站到发车或起飞的用时。各运营方的截止时间以公告为准。
 HUB_BUFFERS = {
-    "火车站": (20, 45, "出站", "进站、安检及候车"),
+    "火车站": (15, 35, "出站", "进站、安检及候车"),
     "机场": (40, 120, "出站及取行李", "值机、托运、安检及候机"),
     "长途汽车站": (10, 30, "出站", "进站及候车"),
     "客运码头": (20, 60, "下船及出港", "安检及候船"),
 }
+
+
+# 已知大型铁路站的站内步行路程通常更长。机场未明确国内航班时采用通用估算。
+_LARGE_RAIL_STATIONS = {
+    "北京南站",
+    "北京西站",
+    "上海虹桥站",
+    "广州南站",
+    "深圳北站",
+    "杭州东站",
+    "南京南站",
+    "郑州东站",
+    "西安北站",
+    "成都东站",
+    "武汉站",
+    "重庆北站",
+    "重庆西站",
+}
+
+
+def hub_estimate(hub, req):
+    exit_minutes, entry_minutes, exit_label, entry_label = HUB_BUFFERS[hub.category]
+    if hub.category == "火车站" and hub.name in _LARGE_RAIL_STATIONS:
+        exit_minutes, entry_minutes = 20, 45
+    elif hub.category == "机场":
+        note = "。".join([req.free_text_input or "", *req.revisions])
+        if re.search("国内(?:航班|出发|客运)", note) and not re.search("国际|出境|港澳台", note):
+            entry_minutes = 90
+    return exit_minutes, entry_minutes, exit_label, entry_label
 
 
 class LocalAccess:
@@ -315,11 +344,11 @@ class LocalAccess:
         self.ready = self.arrival
         self.deadline = self.departure
         if self.entry:
-            duration, _, title, _ = HUB_BUFFERS[self.entry.category]
+            duration, _, title, _ = hub_estimate(self.entry, req)
             self.ready = plus(self.arrival, duration)
             self.before.append(event(self.arrival, self.ready, title, "规划估算"))
         if self.exit:
-            _, duration, _, title = HUB_BUFFERS[self.exit.category]
+            _, duration, _, title = hub_estimate(self.exit, req)
             self.deadline = plus(self.departure, -duration)
             self.after.append(event(self.deadline, self.departure, title, "规划估算"))
         if self.ready >= self.deadline:

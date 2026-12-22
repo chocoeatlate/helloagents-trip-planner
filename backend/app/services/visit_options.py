@@ -207,8 +207,7 @@ def explain(req, plan, choice, windows, events):
         if e["title"].startswith("等待开放"):
             notes.append(f"{e['title'][7:]}，等到 {e['end'][11:]} 再入场。")
     if any(e["title"] == "休息" for e in events):
-        label = "特种兵" if req.pace == "充实" else req.pace
-        notes.append(f"按{label}节奏在景点间安排休息，具体时间见下方。")
+        notes.append("景点之间安排了休息。")
     if choice.start.hour >= 18 and not plan.days[0].attractions:
         notes.append("抵达较晚，首日留给安顿、用餐和休息。")
     if not plan.days[-1].attractions and len(plan.days) > 1:

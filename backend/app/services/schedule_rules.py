@@ -161,9 +161,7 @@ def required_name(item, rules):
 
 
 def rest_minutes(req):
-    return {"轻松": 35, "适中": 10, "充实": 0}[req.pace] + (
-        10 if req._profile.gentle or {"亲子", "有老人"}.intersection(req.travelers) else 0
-    )
+    return 10 + (10 if req._profile.gentle or {"亲子", "有老人"}.intersection(req.travelers) else 0)
 
 
 def target_count(req, minutes):
@@ -221,10 +219,9 @@ def estimate_visit(req, item):
         if match:
             base, group = match
             break
-    relaxed = req.pace == "轻松"
     gentle = req._profile.gentle or bool({"有老人", "亲子"}.intersection(req.travelers))
-    extra = (15 if relaxed else 0) + (15 if gentle else 0)
+    extra = 15 if gentle else 0
     basis = f"按高德地点类别估算（{group}）"
     if extra:
-        basis += f"，结合{'节奏和同行需求' if relaxed and gentle else '轻松节奏' if relaxed else '同行需求'}多留 {extra} 分钟"
+        basis += f"，结合同行需求多留 {extra} 分钟"
     return base + extra, basis, None

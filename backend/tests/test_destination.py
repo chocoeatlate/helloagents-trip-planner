@@ -150,9 +150,9 @@ class DestinationTests(unittest.TestCase):
         self.assertEqual(events[1]["leg"]["destination"], "测试酒店")
         self.assertEqual(events[2]["start"], events[1]["end"])
         self.assertEqual(events[2]["leg"]["destination"], PARK)
-        self.assertEqual(plan.days[0].start_time, "09:32")
+        self.assertEqual(plan.days[0].start_time, "09:27")
         self.assertLess(plan.days[0].attractions[0].visit_start, "12:00")
-        self.assertEqual(plan.journey["hotel_arrival"], MON + "T09:32")
+        self.assertEqual(plan.journey["hotel_arrival"], MON + "T09:27")
         self.assertEqual(plan.hotel_nights, 1)
         self.assertEqual(plan.days[1].hotel, plan.days[0].hotel)
         self.assertEqual(self.owner.review_journey(plan).days[0].hotel.name, "测试酒店")
@@ -166,7 +166,7 @@ class DestinationTests(unittest.TestCase):
         self.assertTrue(req.journey.no_stay)
         self.assertIsNone(plan.days[0].hotel)
         events = plan.journey["events"]
-        self.assertEqual(events[0]["end"], MON + "T09:00")
+        self.assertEqual(events[0]["end"], MON + "T08:55")
         self.assertEqual(events[-1]["start"], MON + "T15:00")
         self.assertTrue(any("附近自由活动" in e["title"] for e in events))
         self.assertEqual(events[-2]["end"], MON + "T15:00")
@@ -492,7 +492,7 @@ class DestinationTests(unittest.TestCase):
         req.free_text_input = "中午十二点去甲博物馆，参观一小时"
         plan = self.generate(req, [[MUSEUM]], [MUSEUM])
         self.assertEqual(plan.days[0].attractions[0].visit_start, "12:00")
-        self.assertEqual(plan.days[0].meals[0].start_time, "13:00")
+        self.assertFalse(any(m.type == "lunch" for m in plan.days[0].meals))
         req = request("11:00", "17:00")
         req.free_text_input = "中午十一点半去甲博物馆，参观半小时"
         plan = self.generate(req, [[MUSEUM]], [MUSEUM])
@@ -584,26 +584,54 @@ class DestinationTests(unittest.TestCase):
             with self.assertRaisesRegex(JourneyError, "路线"):
                 self.generate(request(), [[PARK, ART]], [PARK, ART])
 
-    def test_pace_changes_activity_and_rests(self):
-        req = request("08:00", "21:00")
-        days = [[MUSEUM, PARK, ART]]
-        req.pace = "充实"
-        full = self.generate(req, days)
-        req.pace = "轻松"
-        req.travelers = ["有老人"]
-        slow = self.generate(req, days)
-        self.assertLess(len(slow.days[0].attractions), len(full.days[0].attractions))
+    def test_pace_changes_count_with_same_durations(self):
+        from app.services.schedule_rules import estimate_visit, rest_minutes, target_count
 
-        def rest(p):
-            e = next((e for e in p.journey["events"] if e["title"] == "休息"), None)
-            if not e:
-                return 0
-            return connections.minutes(
-                connections.datetime.fromisoformat(e["start"]),
-                connections.datetime.fromisoformat(e["end"]),
+        req = request("08:00", "21:00")
+        results = []
+        for pace in ("轻松", "适中", "充实"):
+            draft = req.model_copy(update={"pace": pace})
+            plan = self.generate(draft, [[MUSEUM, PARK, ART]])
+            results.append((draft, plan))
+        counts = [target_count(r, 600) for r, _ in results]
+        self.assertLess(counts[0], counts[1])
+        self.assertLess(counts[1], counts[2])
+        self.assertLess(len(results[0][1].days[0].attractions), len(results[2][1].days[0].attractions))
+        item = results[0][1].days[0].attractions[0]
+        self.assertEqual(len({estimate_visit(r, item)[0] for r, _ in results}), 1)
+        self.assertEqual(len({rest_minutes(r) for r, _ in results}), 1)
+        self.assertEqual(
+            len(
+                {
+                    tuple((m.type, m.minutes, m.estimated_cost) for m in p.days[0].meals)
+                    for _, p in results
+                }
+            ),
+            1,
+        )
+
+    def test_meals_follow_clock_and_trip_bounds(self):
+        late = self.generate(request("20:05", "22:50"), [[]])
+        meal = late.days[0].meals[0]
+        self.assertEqual(meal.type, "dinner")
+        self.assertEqual(meal.start_time, "20:05")
+        early = self.generate(request("08:50", "11:35"), [[PARK]], [PARK])
+        self.assertFalse(early.days[0].meals)
+
+    def test_terminal_estimates_differ_by_station_and_flight_details(self):
+        req = request()
+
+        def point(name, category):
+            return connections.Point(
+                name, Location(longitude=120, latitude=30), name, "交通设施", "", category
             )
 
-        self.assertGreater(rest(slow), rest(full))
+        self.assertEqual(connections.hub_estimate(point("甲站", "火车站"), req)[:2], (15, 35))
+        self.assertEqual(connections.hub_estimate(point("上海虹桥站", "火车站"), req)[:2], (20, 45))
+        airport = point("测试机场", "机场")
+        self.assertEqual(connections.hub_estimate(airport, req)[:2], (40, 120))
+        req.free_text_input = "离开时搭乘国内航班"
+        self.assertEqual(connections.hub_estimate(airport, req)[:2], (40, 90))
 
     def test_charter_group_price_counts_each_date_once(self):
         req = request(overnight=True, arrival_place="甲站", departure_place="乙站", people=5)
@@ -812,7 +840,7 @@ class DestinationTests(unittest.TestCase):
         self.assertLessEqual(plan.budget.total, req.budget_limit)
         last = {e["title"]: e for e in plan.journey["events"]}
         self.assertLess(plan.journey["hotel_departure"], TUE + "T09:00")
-        self.assertLessEqual(last["备选酒店 → 乙站"]["end"], TUE + "T10:15")
+        self.assertLessEqual(last["备选酒店 → 乙站"]["end"], TUE + "T10:25")
 
     def test_same_day_defaults_without_hotel(self):
         raw = request().model_dump()

@@ -128,7 +128,7 @@
             <a-radio-group v-model:value="formData.pace" button-style="solid">
               <a-radio-button v-for="p in ['轻松', '适中', '充实']" :key="p" :value="p">{{ p === '充实' ? '特种兵' : p }}</a-radio-button>
             </a-radio-group>
-            <div class="form-hint">{{ formData.pace === '轻松' ? '景点安排较少，留出回酒店休息或自由活动的时间。' : formData.pace === '充实' ? '景点尽量连续安排，预留用餐和交通时间。' : '兼顾游览、用餐与休息。' }}</div>
+            <div class="form-hint">{{ formData.pace === '轻松' ? '景点较少，空余时间用于休息或自由活动。' : formData.pace === '充实' ? '景点最多，游览安排更连续。' : '景点数量适中。' }}</div>
           </a-form-item>
           <PreferenceFields v-model="journey" :settings="formData" />
         </div>
