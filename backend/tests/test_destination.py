@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from app.agents.trip_planner_agent import MultiAgentTripPlanner, _retry_call
 from app.api.routes.trip import _revision
-from app.models.journey import HotelPolicy, HubSelection, JourneyError
+from app.models.journey import HubSelection, JourneyError
 from app.models.schemas import (
     CustomPreferences,
     DestinationRequest,
@@ -141,13 +141,16 @@ class DestinationTests(unittest.TestCase):
         self.owner.reviewer_agent.run.assert_called()
         return plan
 
-    def test_recommended_hotel_and_morning_wait(self):
+    def test_morning_arrival_does_not_block_sights_until_checkin(self):
         plan = self.generate(request(overnight=True, arrival_place="甲站"), [[PARK], [ART]])
         self.recommend.assert_called_once()
         events = plan.journey["events"]
         self.assertEqual(events[1]["leg"]["destination"], "测试酒店")
-        self.assertEqual(events[2]["title"], "在酒店等候入住 · 行李随身")
-        self.assertEqual(plan.days[0].start_time, "14:30")
+        self.assertEqual(events[2]["start"], events[1]["end"])
+        self.assertEqual(events[2]["leg"]["destination"], PARK)
+        self.assertEqual(plan.days[0].start_time, "09:32")
+        self.assertLess(plan.days[0].attractions[0].visit_start, "12:00")
+        self.assertEqual(plan.journey["hotel_arrival"], MON + "T09:32")
         self.assertEqual(plan.hotel_nights, 1)
         self.assertEqual(plan.days[1].hotel, plan.days[0].hotel)
         self.assertEqual(self.owner.review_journey(plan).days[0].hotel.name, "测试酒店")
@@ -177,45 +180,104 @@ class DestinationTests(unittest.TestCase):
                 request("12:00", "14:00", arrival_place="甲站", departure_place="乙机场"), [[PARK]]
             )
 
-    def test_confirmed_luggage_replan_and_direct_last_leg(self):
-        req = request("08:10", "16:00", True, arrival_place="甲站", departure_place="乙站")
-        prev = self.generate(req, [[PARK], [ART]])
-        self.assertEqual(prev.days[-1].legs[-1].origin, ART)
-        self.assertEqual(prev.days[-1].legs[-1].destination, "乙站")
-        j = req.journey.model_copy(deep=True)
-        j.policy = HotelPolicy(
-            hotel_id=self.hotel.poi_id,
-            before_checkin=True,
-            after_checkout=True,
-            checkin="15:00",
-            checkout="10:00",
+    def test_last_day_hotel_return_rechecked_after_edits_and_replan(self):
+        req = request(
+            "08:10",
+            "16:00",
+            True,
+            arrival_place="甲站",
+            departure_place="乙站",
+            policy={"hotel_id": "old", "checkin": "16:00"},
         )
-        revision = _revision(ReplanRequest(plan=prev, journey=j, changes="已核实酒店寄存"))
+        prev = self.generate(req, [[PARK], [ART]], [PARK, ART])
+        self.assertNotIn("policy", req.journey.model_dump())
+        revision = _revision(
+            ReplanRequest(
+                plan=prev,
+                journey=req.journey.model_copy(update={"departure_time": "16:30"}),
+                changes="稍晚离开",
+            )
+        )
         revised = journey_planner.plan_journey(self.owner, revision, prev, None, _retry_call)
-        self.recommend.assert_called_once()
-        events = revised.journey["events"]
-        index = {e["title"]: e for e in events}
-        self.assertTrue(all(a["end"] <= b["start"] for a, b in zip(events, events[1:])))
-        self.assertLessEqual(index["酒店寄存行李"]["end"], index[PARK]["start"])
-        self.assertLess(index[PARK]["start"], MON + "T12:00")
-        self.assertGreaterEqual(index["回酒店办理入住"]["start"], MON + "T15:00")
-        self.assertLessEqual(index["退房并寄存行李"]["end"], TUE + "T10:00")
-        self.assertLessEqual(index["回酒店领取行李"]["end"], index["测试酒店 → 乙站"]["start"])
-        self.assertLessEqual(index["测试酒店 → 乙站"]["end"], TUE + "T15:15")
-        self.assertEqual(revised.days[-1].legs[-1].destination, "测试酒店")
-        self.assertEqual(revised.days[-1].legs[-1].origin, ART)
-        self.assertIsNone(prev.original_request.journey.policy)
-        revision.journey.policy.hotel_id = "另一家酒店"
-        with self.assertRaisesRegex(JourneyError, "上次推荐"):
-            journey_planner.plan_journey(self.owner, revision, prev, None, _retry_call)
+        for x in (prev, self.owner.review_journey(prev), revised):
+            events = x.journey["events"]
+            self.assertFalse(
+                any("寄存" in e["title"] or "入住" in e["title"] or "退房" in e["title"] for e in events)
+            )
+            self.assertTrue(all(a["end"] <= b["start"] for a, b in zip(events, events[1:])))
+            hops = [e for e in events if e.get("leg")]
+            self.assertEqual(
+                [(e["leg"]["origin"], e["leg"]["destination"]) for e in hops[-2:]],
+                [(ART, "测试酒店"), ("测试酒店", "乙站")],
+            )
+            self.assertEqual(hops[-1]["start"], x.journey["hotel_departure"])
+            self.assertLessEqual(hops[-1]["end"], x.journey["deadline"])
+            self.assertLess(x.days[0].attractions[0].visit_start, "12:00")
+        self.assertGreater(revised.journey["hotel_departure"], prev.journey["hotel_departure"])
+
+    def test_estimates_use_verified_place_and_keep_manual_duration(self):
+        from app.services.schedule_rules import estimate_visit
+
+        req = request("08:30", "19:00")
+        p = self.generate(req, [[MUSEUM, PARK]], [MUSEUM, PARK])
+        by_name = {a.name: a for a in p.days[0].attractions}
+        self.assertEqual(by_name[MUSEUM].visit_duration, 120)
+        self.assertEqual(by_name[PARK].visit_duration, 60)
+        self.assertIn("高德", by_name[MUSEUM].duration_basis)
+        by_name[MUSEUM].visit_duration = 85
+        edited = self.owner.review_journey(p)
+        item = next(a for a in edited.days[0].attractions if a.name == MUSEUM)
+        self.assertEqual((item.visit_duration, item.duration_basis), (85, "手动设置"))
+        req.city = "北京市"
+        item.official_name = "故宫博物院"
+        self.assertIn("dpm.org.cn", estimate_visit(req, item)[2])
+        item.official_name = "故宫博物院分馆"
+        self.assertIsNone(estimate_visit(req, item)[2])
+
+    def test_meal_suggestions_do_not_modify_route_or_budget(self):
+        from app.services.dining import attach_dining
+
+        req = request()
+        p = self.generate(req, [[PARK]], [PARK])
+        stops = p.days[0].legs.copy()
+        self.assertTrue(all(m.area == PARK for m in p.days[0].meals))
+        old_cost = p.budget.total
+        shops = [
+            dict(
+                id=str(i),
+                name=f"早餐面馆{i}",
+                type="餐饮服务;中餐厅",
+                cityname=req.city,
+                location="120.101,30.1",
+                biz_ext={"rating": "4.7", "cost": "20"},
+            )
+            for i in range(5)
+        ]
+        shops[0]["location"] = "120.8,30.6"
+        with (
+            patch("app.services.dining.restaurant_choices", new=restaurant_choices),
+            patch("app.services.dining.nearby_places", return_value=shops),
+            patch(
+                "app.services.dining.weekly_hours",
+                side_effect=lambda uid: "20:00-22:00" if uid == "1" else "07:00-22:00",
+            ),
+            patch("app.services.trip_routes.travel_leg", side_effect=AssertionError("无需查询餐厅路线")),
+        ):
+            attach_dining(req.city, p.days, req, p.constraints)
+        for meal in p.days[0].meals:
+            self.assertEqual({r.poi_id for r in meal.restaurants}, {"2", "3", "4"})
+            self.assertEqual(meal.area, PARK)
+        self.assertEqual(p.budget.total, old_cost)
+        self.assertEqual(p.days[0].legs, stops)
 
     def test_late_arrival_and_early_departure(self):
         plan = self.generate(request("19:00", "09:30", True, departure_place="乙机场"), [[], []])
         self.assertFalse(any(d.attractions for d in plan.days))
         self.assertEqual(plan.journey["deadline"], TUE + "T07:30")
         self.assertEqual(plan.days[0].meals[0].type, "dinner")
-        with self.assertRaisesRegex(JourneyError, "夜间接待"):
-            self.generate(request("23:00", "09:00", True), [[], []])
+        late = self.generate(request("23:00", "09:00", True), [[], []])
+        self.assertFalse(any(d.attractions for d in late.days))
+        self.assertIn("夜间到店", "".join(late.journey["notes"]))
 
     def test_day_trip_without_hubs_photos_or_weather(self):
         self.weather.side_effect = TimeoutError
@@ -258,6 +320,13 @@ class DestinationTests(unittest.TestCase):
         self.assertEqual([a.name for a in p.days[0].attractions], [PARK, MUSEUM])
         self.assertGreaterEqual(p.days[0].attractions[1].visit_start, "13:00")
         self.assertIn("调整了游览顺序", "".join(p.journey["explanations"]))
+
+    def test_hotel_agent_receives_sights_sorted_before_hotel_search(self):
+        self.hours[MUSEUM] = "13:00-18:00"
+        self.generate(request(overnight=True), [[MUSEUM, PARK], [ART]], [MUSEUM, PARK])
+        draft = self.recommend.call_args.args[0]
+        self.assertEqual([a.name for a in draft.days[0].attractions], [PARK, MUSEUM])
+        self.assertIsNone(draft.days[0].hotel)
 
     def test_weather_moves_outdoor(self):
         self.weather.return_value = [
@@ -623,7 +692,7 @@ class DestinationTests(unittest.TestCase):
         self.assertEqual(plan.days[0].hotel.name, "备选酒店")
         self.assertLessEqual(plan.budget.total, req.budget_limit)
         last = {e["title"]: e for e in plan.journey["events"]}
-        self.assertLess(last["退房，行李随身携带"]["end"], TUE + "T09:00")
+        self.assertLess(plan.journey["hotel_departure"], TUE + "T09:00")
         self.assertLessEqual(last["备选酒店 → 乙站"]["end"], TUE + "T10:15")
 
     def test_same_day_defaults_without_hotel(self):

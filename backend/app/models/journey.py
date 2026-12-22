@@ -24,17 +24,6 @@ class HubSelection(JourneyError):
         )
 
 
-class HotelPolicy(BaseModel):
-    """用户核对过的服务仅适用于上一版推荐的同一家酒店。"""
-
-    model_config = ConfigDict(extra="forbid")
-    hotel_id: str = Field(min_length=1, max_length=80)
-    before_checkin: bool = False
-    after_checkout: bool = False
-    checkin: Clock | None = None
-    checkout: Clock | None = None
-
-
 class JourneyInput(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     arrival_time: Clock = Field(description="抵达时间 HH:mm")
@@ -43,7 +32,6 @@ class JourneyInput(BaseModel):
     departure_place: str = Field(default="", max_length=120, description="离开枢纽（选填）")
     arrival_id: str = Field(default="", max_length=80)
     departure_id: str = Field(default="", max_length=80)
-    policy: HotelPolicy | None = None
     people: int = Field(default=1, ge=1, le=50)
     guests: int = Field(default=1, ge=0, le=50)
     rooms: int = Field(default=1, ge=0, le=50)
@@ -52,9 +40,9 @@ class JourneyInput(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def migrate_empty_stay(cls, data):
-        # 旧的推荐酒店行程会附带一个空字段，非空的指定酒店输入不再接受。
-        if isinstance(data, dict) and data.get("stay") is None and "stay" in data:
-            return {k: v for k, v in data.items() if k != "stay"}
+        # 允许旧版历史直接重排，但不把旧的寄存设置带到新行程。
+        if isinstance(data, dict):
+            data = {k: v for k, v in data.items() if k != "policy" and not (k == "stay" and v is None)}
         return data
 
     @model_validator(mode="after")
@@ -64,8 +52,6 @@ class JourneyInput(BaseModel):
         ):
             raise ValueError("请重新选择抵离枢纽。")
         if self.no_stay:
-            if self.policy:
-                raise ValueError("同日游不安排住宿，请移除酒店寄存条件。")
             self.guests = self.rooms = 0
         elif not 1 <= self.rooms <= self.guests <= self.people:
             raise ValueError("请检查同行人数、住宿人数和房间数")

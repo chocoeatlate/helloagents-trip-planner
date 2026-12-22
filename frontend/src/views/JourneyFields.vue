@@ -28,27 +28,12 @@
       按北京时间填写。抵达指到站或落地，离开指发车或起飞。填写车站、机场或客运码头后安排接驳，并估算进出站、安检或值机时间，具体以运营方要求为准。未填的一端只限定行程时间，不安排接驳。
     </p>
     <p class="hint" v-if="j.no_stay">同日游不安排住宿，出站后直接衔接游览或用餐。</p>
-    <p class="hint" v-else>过夜行程按景点分布、接驳和预算推荐酒店，抵达后先到酒店。</p>
-    <template v-if="hotel?.poi_id && !j.no_stay">
-      <a-checkbox :checked="!!j.policy" @change="togglePolicy($event.target.checked)">
-        已向「{{ hotel.name }}」确认以下信息，重排时沿用这家酒店
-      </a-checkbox>
-      <div v-if="j.policy" class="policy">
-        <div class="grid">
-          <label>确认的最早入住时间（选填）<input type="time" v-model="j.policy.checkin" /></label>
-          <label>确认的最晚退房时间（选填）<input type="time" v-model="j.policy.checkout" /></label>
-        </div>
-        <a-checkbox v-model:checked="j.policy.before_checkin">入住前可寄存行李</a-checkbox>
-        <a-checkbox v-model:checked="j.policy.after_checkout">退房后可寄存，离开前回酒店取件</a-checkbox>
-        <p class="hint">仅填写已确认的信息。留空按预计时间安排，未勾选寄存时退房后随身携带行李。</p>
-      </div>
-    </template>
   </div>
 </template>
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import type { Hotel, HubPrompt, JourneyInput, TripFormData } from '@/types'
-const props = defineProps<{ form: TripFormData; hub?: HubPrompt; hotel?: Hotel }>()
+import type { HubPrompt, JourneyInput, TripFormData } from '@/types'
+const props = defineProps<{ form: TripFormData; hub?: HubPrompt }>()
 const emit = defineEmits<{ resolved: [] }>()
 const j = defineModel<JourneyInput>({ required: true })
 const choices = ref<HTMLElement>()
@@ -74,10 +59,6 @@ function selectHub(item: HubPrompt['options'][number]) {
   }
   emit('resolved')
 }
-function togglePolicy(enabled: boolean) {
-  const hotel_id = props.hotel?.poi_id
-  j.value.policy = enabled && hotel_id ? { hotel_id, before_checkin: false, after_checkout: false } : null
-}
 watch(
   () => [props.form.start_date, props.form.end_date],
   ([start, end]) => {
@@ -88,7 +69,6 @@ watch(
 watch(
   () => j.value.no_stay,
   (on) => {
-    if (on) j.value.policy = null
     if (!on) {
       j.value.guests = j.value.people
       j.value.rooms = Math.ceil(j.value.people / 2)
@@ -97,8 +77,7 @@ watch(
 )
 </script>
 <style scoped>
-.choices,
-.policy {
+.choices {
   margin: 12px 0;
   padding: 14px;
   background: #f2f7fc;

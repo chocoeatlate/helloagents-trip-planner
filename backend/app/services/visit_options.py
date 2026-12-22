@@ -3,7 +3,7 @@
 from ..models.journey import JourneyError
 from ..models.schemas import Attraction
 from .connections import minutes, moment
-from .schedule_rules import VisitLimit, required_name, visit_limit
+from .schedule_rules import VisitLimit, estimate_visit, required_name, visit_limit
 from .timetable import (
     clock,
     hours_for,
@@ -25,7 +25,7 @@ def feasible_time(item, w, weather, limit, index):
     if slots is None and needs_verified_hours(item):
         return "未查到可靠开放时间"
     if not w.allow_visits or w.available < min(90, item.visit_duration):
-        return "抵离、酒店手续和休息后没有足够的游览时间"
+        return "抵离、接驳和休息后没有足够的游览时间"
     if weather_level(weather) == 2 and item.exposure != "室内":
         return (
             f"预报为{weather.day_weather}（{weather.day_temp}℃），仅安排室内活动"
@@ -61,6 +61,7 @@ def alternatives(req, rules, catalog, windows, forecasts, blocked):
         try:
             place = verified_place(req.city, label, False)
             item = Attraction(name=label, visit_duration=60, ticket_price=0, description="", **place)
+            item.visit_duration, item.duration_basis, item.duration_source = estimate_visit(req, item)
             if item.poi_id in seen or any(
                 name_key(k) in name_key(item.official_name + item.poi_type) for k in rules.excluded
             ):
@@ -120,6 +121,17 @@ def adapt_days(req, plan, windows, catalog, editing):
                         f"{item.name}原要求游览 {limit.duration} 分钟。请先在重新规划中修改此要求。"
                     )
                 item.visit_duration = limit.duration
+                item.duration_basis, item.duration_source = "按你的要求", None
+            else:
+                duration, basis, source = estimate_visit(req, item)
+                if editing and item.visit_duration != duration:
+                    item.duration_basis, item.duration_source = "手动设置", None
+                else:
+                    item.visit_duration, item.duration_basis, item.duration_source = (
+                        duration,
+                        basis,
+                        source,
+                    )
             if limit.day is not None or limit.duration or limit.start or limit.end < 1440 or limit.exact:
                 if not wanted and item.name not in rules.required:
                     rules.required.append(item.name)
@@ -157,11 +169,6 @@ def adapt_days(req, plan, windows, catalog, editing):
                         )[:190]
                         or "指定日期不在旅行期间"
                     )
-                if (
-                    any(e["title"].startswith("在酒店等候") for w in windows for e in w.before)
-                    and "闭馆" not in reason
-                ):
-                    advice += " 首日未确认提前寄存，建议改到入住后游览。"
                 if len(windows) == 1 and not windows[0].allow_visits:
                     advice += " 抵达较晚请优先休息，离开前要预留接驳时间。"
                 raise JourneyError(
@@ -196,25 +203,15 @@ def adapt_days(req, plan, windows, catalog, editing):
 
 def explain(req, plan, choice, windows, events):
     notes = []
-    if choice.hotel:
-        notes.append("抵达后先到酒店安顿行李，再用餐或游览。")
     for e in events:
-        if e["title"].startswith("在酒店等候"):
-            notes.append(
-                f"未确认入住前寄存，先等到 {e['end'][11:]} 办理入住。请向酒店核实入住和寄存时间，确认后可重新规划。"
-            )
-        elif e["title"] == "酒店寄存行李":
-            notes.append("已确认可在入住前寄存，先放行李，游览后回酒店办理入住。")
-        elif e["title"] == "回酒店领取行李":
-            notes.append("退房后已安排寄存，回酒店取行李的路程和办理时间已计入。")
-        elif e["title"].startswith("等待开放"):
+        if e["title"].startswith("等待开放"):
             notes.append(f"{e['title'][7:]}，等到 {e['end'][11:]} 再入场。")
     if any(e["title"] == "休息" for e in events):
         notes.append(f"按{req.pace}节奏在景点间安排休息，具体时间见下方。")
     if choice.start.hour >= 18 and not plan.days[0].attractions:
         notes.append("抵达较晚，首日留给安顿、用餐和休息。")
     if not plan.days[-1].attractions and len(plan.days) > 1:
-        notes.append("离开日未排景点，留出退房、行李处理和离开前的时间。")
+        notes.append("离开日未排景点，为回酒店和离开前的安排留出时间。")
     for d in plan.days:
         w = next((w for w in plan.weather_info if w.date == d.date), None)
         if weather_level(w) == 2 and d.attractions:

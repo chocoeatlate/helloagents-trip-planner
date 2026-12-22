@@ -165,3 +165,59 @@ def target_count(req, minutes):
         return 0
     count = {"轻松": 2, "适中": 3, "充实": 5}[req.pace]
     return min(count, max(1, minutes // ({"轻松": 175, "适中": 125, "充实": 95}[req.pace])))
+
+
+# 只对已核实的城市和高德正式名称精确匹配，避免将总馆时长用于分馆。
+_VISIT_GUIDES = {
+    ("北京", "故宫博物院"): (120, "故宫博物院两小时导览路线", "https://www.dpm.org.cn/Visit.html"),
+    ("承德", "避暑山庄"): (
+        240,
+        "北京旅游网建议 4–6 小时，按 4 小时预留",
+        "https://english.visitbeijing.com.cn/article/47ONbTbEwz9",
+    ),
+    ("天津", "周恩来邓颖超纪念馆"): (
+        120,
+        "北京旅游网建议 2 小时",
+        "https://english.visitbeijing.com.cn/article/47OLjTBE0Lk",
+    ),
+    ("天津", "海昌极地海洋公园"): (
+        180,
+        "北京旅游网建议 3–4 小时，按 3 小时预留",
+        "https://english.visitbeijing.com.cn/article/47OLjIIvqc5",
+    ),
+}
+
+# 各类参观的排程基准（分钟），不是景区公布的时长。仅使用核对过的名称和类型。
+_VISIT_TYPES = (
+    ("主题乐园|主题公园|迪士尼乐园|环球影城|欢乐谷|水上乐园", 300, "主题乐园"),
+    ("野生动物园|动物园|海洋公园|海洋馆|科技馆|大型游乐场", 180, "大型展馆或园区"),
+    ("博物馆|博物院|美术馆|艺术馆|展览馆|纪念馆", 120, "展馆"),
+    ("古镇|国家森林公园|国家公园|风景区|名山", 150, "景区"),
+    ("园林|植物园|古迹|古建筑|遗址|寺庙|寺$|文化街区", 90, "园林或人文景观"),
+    ("步行街|商业街|商圈|老街|夜市|滨江|外滩|公园", 60, "街区或公园"),
+    ("广场|观景台|桥$|纪念碑|雕塑", 30, "观景点"),
+)
+
+
+def estimate_visit(req, item):
+    city = req.city.strip().removesuffix("市")
+    name = item.official_name.strip()
+    guide = _VISIT_GUIDES.get((city, name.removeprefix(city)))
+    if guide:
+        return guide
+    # 名称中有明确的场所类别时，优先于地图的上层分类。
+    base, group = 75, item.category or "一般景点"
+    for text in (name, item.poi_type):
+        match = next(
+            ((n, group) for pattern, n, group in _VISIT_TYPES if re.search(pattern, text)), None
+        )
+        if match:
+            base, group = match
+            break
+    relaxed = req.pace == "轻松"
+    gentle = req._profile.gentle or bool({"有老人", "亲子"}.intersection(req.travelers))
+    extra = (15 if relaxed else 0) + (15 if gentle else 0)
+    basis = f"按高德地点类别估算（{group}）"
+    if extra:
+        basis += f"，结合{'节奏和同行需求' if relaxed and gentle else '轻松节奏' if relaxed else '同行需求'}多留 {extra} 分钟"
+    return base + extra, basis, None

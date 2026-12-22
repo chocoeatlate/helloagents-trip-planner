@@ -140,9 +140,9 @@ def verify_deliverable(plan: TripPlan) -> None:
             if not meal.start_time or not meal.area:
                 raise ReviewError(f"{day.date}缺少可定位的用餐安排")
             for shop in meal.restaurants:
-                if not (shop.poi_id and shop.hours and shop.walk_round_trip_minutes is not None
-                        and 0 < shop.walk_round_trip_minutes < meal.minutes):
-                    raise ReviewError(f"{shop.name}缺少营业时间或用餐步行路线")
+                if not (shop.poi_id and shop.name and shop.location and shop.rating
+                        and 0 <= shop.distance_m <= 1000):
+                    raise ReviewError(f"{shop.name}缺少可靠的周边地点或评分依据")
 
 
 

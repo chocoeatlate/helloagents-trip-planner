@@ -1,12 +1,12 @@
-"""按最终停靠点推荐附近高分餐厅，门店参考价不参与行程计费。"""
+"""按游览地点推荐附近高分餐厅，门店参考价不参与行程计费。"""
 
 import re
 from collections import Counter
 from math import ceil, isfinite
 
-from ..models.schemas import DayPlan, Hotel, Restaurant
+from ..models.schemas import DayPlan, Restaurant
 from .amap_service import nearby_places, parse_amap_location, same_city, weekly_hours
-from .trip_routes import meters, travel_leg
+from .trip_routes import meters
 from .travel_needs import GROUPS, food_conflict
 from .timetable import windows as dated_hours
 
@@ -66,7 +66,7 @@ def restaurant_choices(city, point, meal, allowance, excluded, request=None, con
             if constraints and food_conflict(name + kind, constraints.avoid_food):
                 continue
             pos = parse_amap_location(row.get("location"))
-            if not pos or (distance := round(meters(point, pos))) > radius:
+            if not pos or (distance := round(meters(point, pos))) > min(radius, 1000):
                 continue
             if meal in ("lunch", "dinner") and _DRINK_OR_DESSERT.search(name + kind):
                 continue
@@ -117,29 +117,11 @@ def restaurant_choices(city, point, meal, allowance, excluded, request=None, con
     brands = set()
     for _, restaurant in sorted(candidates.values(), key=lambda pair: -pair[0])[:12]:
         if when and day:
-            # 两个方向均向高德查路，往返包含在现有餐段内，正餐至少保留 35 分钟在店。
-            start = Hotel(name="用餐停靠点", location=point, estimated_cost=1)
-            end = Hotel(name=restaurant.name, location=restaurant.location, estimated_cost=1)
-            if restaurant.distance_m > 950:
-                continue
+            # 推荐不产生导航路段。已知营业时段需覆盖餐段，未知则由用户确认。
             hours = weekly_hours(restaurant.poi_id) or restaurant.hours
-            if dated_hours(hours, day) is None:
+            if not _serves(hours, meal, when, duration, day):
                 continue
-            try:
-                there = travel_leg(city, start, end, "步行")
-                back = travel_leg(city, end, start, "步行")
-            except ValueError:
-                continue
-            walking = there.minutes + back.minutes
-            if duration - walking < (20 if meal == "breakfast" else 35):
-                continue
-            at = int(when[:2]) * 60 + int(when[3:]) + there.minutes
-            arrival = f"{at // 60:02}:{at % 60:02}"
-            if not _serves(hours, meal, arrival, duration - walking, day):
-                continue
-            restaurant.hours = hours
-            restaurant.distance_m = there.distance_m
-            restaurant.walk_round_trip_minutes = walking
+            restaurant.hours = hours if dated_hours(hours,day) is not None else ""
         brand = re.split(r"[（(]", restaurant.name)[0]
         if brand in brands:
             continue
@@ -148,7 +130,7 @@ def restaurant_choices(city, point, meal, allowance, excluded, request=None, con
         if len(result) == 3:
             break
     # 推荐不改变餐费，若有同样高分且符合预留金额的门店，为它留出一个位置。
-    if not (when and day) and len(result) == 3 and not any(r.per_person and r.per_person <= allowance for r in result):
+    if not day and len(result) == 3 and not any(r.per_person and r.per_person <= allowance for r in result):
         affordable = [r for _, r in candidates.values() if r.per_person and r.per_person <= allowance
                       and re.split(r"[（(]", r.name)[0] not in brands]
         if affordable:
@@ -156,20 +138,20 @@ def restaurant_choices(city, point, meal, allowance, excluded, request=None, con
     return result
 
 
-def attach_dining(city: str, days: list[DayPlan], request=None, constraints=None, *, anchors=None):
+def attach_dining(city: str, days: list[DayPlan], request=None, constraints=None):
     used = set()
-    for i, day in enumerate(days):
+    for day in days:
         last = len(day.attractions) - 1
         for meal in day.meals:
             index = 0 if meal.type == "breakfast" else last if meal.type == "dinner" else last // 2
             if meal.start_time:
                 index = meal.stop_index
-            base = anchors[i] if anchors is not None else day.hotel
-            stop = base if index < 0 else day.attractions[index]
-            if stop is None:
+            if not 0 <= index < len(day.attractions):
                 meal.area = "自行安排"
                 meal.restaurants = []
+                meal.business_area = ""
                 continue
+            stop = day.attractions[index]
             meal.area = stop.name
             meal.restaurants = restaurant_choices(city, stop.location, meal.type, meal.estimated_cost, used,
                                                   request, constraints, meal.start_time, meal.minutes, day.date)

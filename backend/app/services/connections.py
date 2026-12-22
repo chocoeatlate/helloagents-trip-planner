@@ -247,7 +247,7 @@ def transfer(city, left, right, time, mode, backwards=False, people=1, taxi_wait
 class Choice:
     hotel: Hotel | None
     start: datetime  # 到店或离开抵达点
-    end: datetime  # 退房后最晚离店（直达离开点时按实际末段复算）
+    end: datetime  # 过夜行程最晚离店时间，同日游为抵离截止时间
     deadline: datetime  # 已扣除进站等缓冲的离开地点截止时间
     before: list
     after: list
@@ -334,10 +334,10 @@ class LocalAccess:
             0,
             self.entry,
             self.exit,
-            bool(self.exit),
+            bool(self.exit and self.req.journey.no_stay),
         )
 
-    def option(self, hotel, rank, *, early_checkout=False):
+    def option(self, hotel, rank):
         req = self.req
         j = req.journey
         start, end = self.ready, self.deadline
@@ -359,42 +359,30 @@ class LocalAccess:
             if leg.cost is not None:
                 cost += leg.cost * units(leg.mode, j.people)
             burden += leg.minutes
-        if hotel and self.exit:
-            # 退房后不寄存且有游览时间时，可以从末站去离开点，不预扣酒店接驳。
-            direct = (
-                not early_checkout
-                and not (j.policy and j.policy.after_checkout)
-                and sightseeing_deadline(self.departure, self.exit) > moment(req.end_date, "09:00")
+        if hotel and self.exit and self.exit.poi_id != hotel.poi_id:
+            # 末日按进站截止时间倒推酒店出发时刻，最后一个景点必须在此之前回店。
+            end, arrive, leg, route = transfer(
+                req.city,
+                hotel,
+                self.exit,
+                end,
+                req.local_mode,
+                True,
+                people=j.people,
+                taxi_wait=req._profile.taxi_wait,
             )
-            if not direct and self.exit.poi_id != hotel.poi_id:
-                end, arrive, leg, route = transfer(
-                    req.city,
-                    hotel,
-                    self.exit,
-                    end,
-                    req.local_mode,
-                    True,
-                    people=j.people,
-                    taxi_wait=req._profile.taxi_wait,
-                )
-                if arrive < self.deadline:
-                    after.insert(0, event(arrive, self.deadline, "接驳余量", "规划估算"))
-                after.insert(0, route)
-                if leg.cost is not None:
-                    cost += leg.cost * units(leg.mode, j.people)
-                burden += leg.minutes
+            if arrive < self.deadline:
+                after.insert(0, event(arrive, self.deadline, "接驳余量", "规划估算"))
+            after.insert(0, route)
+            if leg.cost is not None:
+                cost += leg.cost * units(leg.mode, j.people)
+            burden += leg.minutes
         if start >= end:
             raise JourneyError("市内接驳已占满停留时间，请调整地点、交通方式或抵离时刻。")
         first, last = start.date(), end.date()
         nights = 0
         access_cost = cost
         if hotel:
-            if start.hour >= 22 or start.hour < 6:
-                raise JourneyError(
-                    "预计到店时间为"
-                    + start.strftime("%H:%M")
-                    + "，暂时无法核实推荐酒店的夜间接待，请改为 06:00 至 22:00 前到店，或从次日开始规划。"
-                )
             nights = (last - first).days
             if nights < 1:
                 raise JourneyError("没有可用的住宿晚数，请核对抵离时间及住宿条件。")
@@ -425,20 +413,6 @@ class LocalAccess:
             self.exit,
             direct,
         )
-
-    def schedules(self, choices):
-        for choice in choices:
-            yield choice
-            # 原方案连从酒店直达都赶不上时，尝试将退房提前至常规出发时间以前。
-            if choice.hotel and choice.direct and choice.deadline.hour < 13:
-                try:
-                    early = self.option(choice.hotel, 0, early_checkout=True)
-                except ServiceUnavailable:
-                    raise
-                except JourneyError:
-                    continue
-                if early.end < moment(self.req.end_date, "09:30"):
-                    yield early
 
     def choose(self, hotels):
         errors = []

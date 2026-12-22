@@ -12,7 +12,7 @@ from .amap_service import MapUnavailable, nearby_places
 from .connections import LocalAccess, now, plus, sightseeing_deadline, stamp
 from .dining import attach_dining
 from .hotel_selection import proximity, recommend_hotels
-from .journey_timeline import build_windows, schedule_local
+from .journey_timeline import build_windows, rank_sights, schedule_local
 from .schedule_rules import (
     daily_bounds,
     required_name,
@@ -35,7 +35,7 @@ def hotels(req, transport, owner, seed, previous_hotel=None):
         name = previous_hotel.name
         point = transport.locate(req.city, name, "酒店")
         if previous_hotel.poi_id != point.poi_id:
-            raise JourneyError("推荐酒店定位已变更，请取消已确认的寄存条件后重新规划。")
+            raise JourneyError("推荐酒店定位已变更，请重新规划以核实住宿。")
         return [
             Hotel(
                 name=point.name,
@@ -369,49 +369,30 @@ def verify_timeline(req, plan, windows, choice):
     if not all(e in events for e in (*choice.before, *choice.after)):
         raise ReviewError("目的地接驳或进出站预留不完整")
     if choice.hotel:
-        # 在行李处理完成前、退房截止后不得安排需要酒店服务的活动。
-        checkin = next(
-            (e for e in events if e["title"] in ("到店办理入住及安顿行李", "回酒店办理入住")), None
-        )
-        checkout = next((e for e in events if e["title"].startswith("退房")), None)
         if choice.entry:
-            first_leg = next((e["leg"] for e in events if "leg" in e), None)
-            if not first_leg or (first_leg["origin"], first_leg["destination"]) != (
-                choice.entry.name,
-                choice.hotel.name,
-            ):
-                raise ReviewError("抵达后需先前往酒店")
-        if not checkin or not checkout or checkin["end"] > checkout["start"]:
-            raise ReviewError("酒店办理时间冲突")
-        policy = j.policy
-        if checkin["start"] < choice.checkin_day + "T" + (
-            (policy and policy.checkin) or "14:00"
-        ) or checkout["end"] > choice.last + "T" + ((policy and policy.checkout) or "12:00"):
-            raise ReviewError("酒店入住或退房超过允许时间，请核实酒店办理时间。")
-        storage = next((e for e in events if e["title"] == "酒店寄存行李"), None)
-        if storage and (not policy or not policy.before_checkin or storage["end"] > checkin["start"]):
-            raise ReviewError("入住前寄存条件未确认，请核实酒店政策。")
-        pickup = next((e for e in events if e["title"] == "回酒店领取行李"), None)
-        if checkout["title"] == "退房并寄存行李":
+            entry_leg = next((e for e in choice.before if "leg" in e), None)
             if (
-                not policy
-                or not policy.after_checkout
-                or not pickup
-                or pickup["start"] < checkout["end"]
-                or pickup["end"] > stamp(choice.end)
+                not entry_leg
+                or entry_leg["end"] != stamp(choice.start)
+                or (entry_leg["leg"]["origin"], entry_leg["leg"]["destination"])
+                != (choice.entry.name, choice.hotel.name)
             ):
-                raise ReviewError("退房后的寄存或取件时间冲突，请检查寄存条件及离开时间。")
-            if plan.days[-1].attractions and (
-                not plan.days[-1].legs or plan.days[-1].legs[-1].destination != choice.hotel.name
+                raise ReviewError("抵达后需先前往酒店，请核实接驳路线。")
+        if choice.exit:
+            exit_leg = next((e for e in choice.after if "leg" in e), None)
+            if (
+                not exit_leg
+                or exit_leg["start"] != stamp(choice.end)
+                or (exit_leg["leg"]["origin"], exit_leg["leg"]["destination"])
+                != (choice.hotel.name, choice.exit.name)
             ):
-                raise ReviewError("取件前缺少回酒店的路程，请调整末日行程。")
-        handled = storage or checkin
-        if any(
-            e["start"] < handled["end"]
-            for e in events
-            if e.get("poi_id") or e["basis"] == "时间和餐费预留"
-        ):
-            raise ReviewError("游览或用餐早于行李处理完成")
+                raise ReviewError("离开前需从酒店前往枢纽，请核实接驳路线。")
+        for d, w in zip(plan.days, windows):
+            if d.attractions and (w.origin != choice.hotel or w.finish != choice.hotel):
+                raise ReviewError("景点路线需从推荐酒店出发并回到酒店。")
+            if d.attractions or d.meals or d.legs:
+                if w.start < choice.start or plus(w.start, d.used_minutes) > choice.end:
+                    raise ReviewError("游览、用餐或回酒店晚于接驳出发时间，请调整行程。")
     verify_deliverable(plan)
 
 
@@ -434,11 +415,8 @@ def finish(req, plan, windows, choice, transport, local):
         p and p.category == "机场" and "航站楼" not in p.name for p in (transport.entry, transport.exit)
     ):
         notes.append("请核对实际航站楼。")
-    if choice.hotel:
-        if not any(e["title"] == "回酒店领取行李" for e in events):
-            notes.append("退房后需随身携带行李。")
-        if choice.start.hour >= 20:
-            notes.append("到店较晚，请确认接待时间，提前安排晚餐。")
+    if choice.hotel and (choice.start.hour < 6 or choice.start.hour >= 22):
+        notes.append("夜间到店，请提前确认酒店可接待及计费方式。")
     facts = transport.facts()
     # 离开前除通用保护时段外，还要考虑本次实际离场、回酒店和取件的时刻。
     if choice.exit:
@@ -462,6 +440,8 @@ def finish(req, plan, windows, choice, transport, local):
         explanations=explanations,
         generated=stamp(now()),
         windows=[w.facts() for w in windows],
+        hotel_arrival=stamp(choice.start) if choice.hotel else None,
+        hotel_departure=stamp(choice.end) if choice.hotel else None,
         checkin_day=choice.checkin_day if choice.hotel else None,
         checkout_day=choice.last if choice.hotel else None,
         costs=account(req, plan, choice, windows),
@@ -470,9 +450,7 @@ def finish(req, plan, windows, choice, transport, local):
     if plan.review_issues:
         raise ReviewError("。".join(plan.review_issues))
     try:
-        attach_dining(
-            req.city, plan.days, req, plan.constraints, anchors=[w.origin or w.finish for w in windows]
-        )
+        attach_dining(req.city, plan.days, req, plan.constraints)
     except (ValueError, TimeoutError, ConnectionError):
         notes.append("附近餐厅暂未查到可靠信息，已保留用餐时间。")
     verify_timeline(req, plan, windows, choice)
@@ -486,7 +464,7 @@ def prompt(req, transport, windows, catalog, forecast, rules, feedback, previous
         出站后最早开始=stamp(transport.ready),
         住宿="同日游，无住宿"
         if req.journey.no_stay
-        else "按实际景点分布另选酒店。以下时段已初步扣除办理时间，尚需预留酒店接驳。",
+        else "按实际景点分布另选酒店。入住退房不计时，尚需预留酒店接驳。",
         可用时段=[
             dict(w.facts(), 建议景点数=target_count(req, w.available) if w.allow_visits else 0)
             for w in windows
@@ -498,7 +476,7 @@ def prompt(req, transport, windows, catalog, forecast, rules, feedback, previous
         上版=summary(previous) if previous else [],
     )
     return """仅安排用户在目的地停留期间的活动。只返回约定的JSON。每天均写date、attractions、meals数组，包含抵离日。
-先依据高德核实的枢纽、开放时段和偏好对景点按天分组，相近景点尽量同日。首日和末日考虑靠近枢纽的区域，抵离时刻必须留足进出站和路程时间。同日游从抵达点直接去景点或用餐，不安排酒店。过夜时先去推荐酒店安顿行李，末日如已确认寄存须回店取件，否则可从末站前往枢纽。所有景点须在游览截止前结束，之后只可安排用餐、取行李、休息或接驳。禁止生成交通事实、酒店、票务来源和预约。抵离日可无景点，允许景点为否时attractions填[]。
+先依据高德核实的枢纽、开放时段和偏好对景点按天分组，相近景点尽量同日。首日和末日考虑靠近枢纽的区域，抵离时刻必须留足进出站和路程时间。同日游从抵达点直接去景点或用餐，不安排酒店。过夜行程先按偏好与时间对景点分组，再推荐酒店。抵达后先到酒店，末日须预留从最后一站回酒店再前往枢纽的两段交通。入住退房均按即时办理。所有景点须在游览截止前结束，之后只可安排用餐、回酒店、休息或接驳。禁止生成交通事实、酒店、票务来源和预约。抵离日可无景点，允许景点为否时attractions填[]。
 餐次由系统另行排程，meals填[]。景点时长为建议分钟，不猜测票价，ticket_price填null，由系统匹配有来源的参考价。
 结合自定义同行和旅行偏好、需求提取中的 profile 筛选景点，尽量兼顾饮食、休息、交通条件。按节奏、建议数量和实际时间选景点。数量不是硬性下限，允许留白。轻松优先少走路、少换乘和休息，充实也不得压缩路程、用餐或必去景点时长。
 用户明确要求的日期、时段、时长、必去及排除条件优先，不能为通过复核而删改。抵离日尽量选酒店或实际枢纽附近地点。
@@ -586,7 +564,7 @@ def plan_journey(owner, req, previous, progress, retry, edited=None):
         except (ValueError, KeyError, TypeError, TimeoutError, ConnectionError):
             forecast = []
         catalog = [] if edited else retry(lambda: candidates(req, forecast, rules, previous), checkpoint)
-        preview = build_windows(req, transport.preview(), preview=True)
+        preview = build_windows(req, transport.preview())
         if (
             not edited
             and not catalog
@@ -594,15 +572,7 @@ def plan_journey(owner, req, previous, progress, retry, edited=None):
             and any(w.allow_visits and w.available >= 180 for w in preview)
         ):
             raise JourneyError("暂未查到可用的同城景点，请核对城市或稍后重试。")
-        old_plan = edited or previous
-        policy = req.journey.policy
-        locked = (
-            next((d.hotel for d in old_plan.days if d.hotel), None)
-            if old_plan and (edited or policy)
-            else None
-        )
-        if policy and (not locked or policy.hotel_id != locked.poi_id):
-            raise JourneyError("寄存和办理时间只能用于上次推荐的酒店，请取消旧确认后重新规划。")
+        locked = next((d.hotel for d in edited.days if d.hotel), None) if edited else None
     except JourneyError:
         raise
     except (MapUnavailable, TimeoutError, ConnectionError):
@@ -675,7 +645,7 @@ def plan_journey(owner, req, previous, progress, retry, edited=None):
                 if not edited and (rules.only_required or not w.allow_visits or w.available < 90):
                     day.attractions = [a for a in day.attractions if required_name(a, rules)]
                 if len(day.attractions) > 10 or any(
-                    not 10 <= a.visit_duration <= 480 for a in day.attractions
+                    edited is not None and not 10 <= a.visit_duration <= 480 for a in day.attractions
                 ):
                     raise ReviewError("请控制单日景点数量和合理的游览时长")
             if not edited:
@@ -697,6 +667,8 @@ def plan_journey(owner, req, previous, progress, retry, edited=None):
                 inspector._verify(plan, False)
             if not edited:
                 plan.adjustments.extend(adapt_days(req, plan, preview, catalog, False))
+                if not req.journey.no_stay:
+                    rank_sights(req, plan, preview, inspector)
 
             grouped = plan
             key = tuple(tuple(a.poi_id for a in d.attractions) for d in grouped.days)
@@ -726,7 +698,7 @@ def plan_journey(owner, req, previous, progress, retry, edited=None):
         except MapUnavailable:
             raise ServiceUnavailable("高德地点或路线服务暂时不可用，请稍后重试。") from None
         except JourneyError as exc:
-            if "均闭馆" in str(exc) or ("夜间接待" in str(exc) and not transport.entry) or locked:
+            if "均闭馆" in str(exc) or locked:
                 raise
             # 同一区域的候选酒店均超支时，允许换一组可选景点后再选址。
             if "超过人均预算" in str(exc) and (rules.only_required or len(failed_groups) >= 2):
@@ -737,7 +709,7 @@ def plan_journey(owner, req, previous, progress, retry, edited=None):
             record(exc, plan)
             continue
 
-        for choice in transport.schedules(choices[: 1 if edited else 4]):
+        for choice in choices[: 1 if edited else 4]:
             checkpoint()
             plan = grouped.model_copy(deep=True)
             try:

@@ -58,17 +58,12 @@
         每间每晚 {{ amount(hotel?.estimated_cost ?? null) }} ·
         {{ legacyHotel ? '历史记录，请自行核对' : '规划估算，余房待确认' }}
       </p>
-      <template v-if="!legacyHotel">
+      <template v-if="data.hotel_arrival && data.hotel_departure">
         <p>
-          最早入住 {{ policy?.checkin ? policy.checkin + '（已自行确认）' : '14:00（估算）' }} · 最晚退房
-          {{ policy?.checkout ? policy.checkout + '（已自行确认）' : '12:00（估算）' }}
+          预计 {{ data.hotel_arrival.slice(11) }} 到店入住 · 离开日
+          {{ data.hotel_departure.slice(11) }} 退房出发
         </p>
-        <p>
-          入住前寄存{{ policy?.before_checkin ? '已自行确认' : '待确认' }} · 退房后{{
-            policy?.after_checkout ? '寄存已自行确认' : '默认随身携带行李'
-          }}。夜间接待请向酒店核实。
-        </p>
-        <p>核实后可在“重新规划”中更新入住、退房和寄存安排。</p>
+        <small>按到店即入住、离店即退房安排，实际办理时间请向酒店确认。</small>
       </template>
     </section>
     <p v-else>目的地一日游 · 无住宿</p>
@@ -116,9 +111,6 @@ const props = defineProps<{ plan: TripPlan }>()
 const data = computed(() => props.plan.journey!)
 const input = computed(() => props.plan.original_request!.journey!)
 const hotel = computed(() => props.plan.days.find((d) => d.hotel)?.hotel)
-const policy = computed(() =>
-  input.value?.policy?.hotel_id === hotel.value?.poi_id ? input.value?.policy : null,
-)
 const legacyHotel = computed(() => ['用户已订', '用户指定'].includes(hotel.value?.type || ''))
 const endpoints = computed(() => [
   { title: '抵达', time: data.value.arrival, place: data.value.arrival_place },

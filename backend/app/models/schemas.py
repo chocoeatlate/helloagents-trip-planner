@@ -167,6 +167,8 @@ class Attraction(BaseModel):
     address: str = Field(default="", description="高德地址")
     location: Location | None = Field(None, description="检查员用高德记录补全坐标")
     visit_duration: int = Field(..., description="建议游览时间(分钟)")
+    duration_basis: str = ""
+    duration_source: str | None = None
     description: str = Field(..., description="景点描述")
     category: Optional[str] = Field(default="景点", description="景点类别")
     rating: Optional[float] = Field(default=None, description="评分")
@@ -202,7 +204,6 @@ class Restaurant(BaseModel):
     per_person: int | None = None
     hours: str = ""
     business_area: str = ""
-    walk_round_trip_minutes: int | None = None
 
 
 class Meal(BaseModel):

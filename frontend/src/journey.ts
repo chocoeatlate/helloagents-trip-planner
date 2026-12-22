@@ -8,7 +8,6 @@ export function newJourney(): JourneyInput {
     departure_place: '',
     arrival_id: '',
     departure_id: '',
-    policy: null,
     no_stay: false,
     people: 1,
     guests: 1,
@@ -22,13 +21,6 @@ export function cleanJourney(value: JourneyInput) {
   for (const key of Object.keys(j) as (keyof JourneyInput)[]) {
     if (key in value) Object.assign(j, { [key]: value[key] })
   }
-  const policy = j.policy
-  j.policy =
-    !j.no_stay &&
-    policy?.hotel_id &&
-    (policy.before_checkin || policy.after_checkout || policy.checkin || policy.checkout)
-      ? { ...policy, checkin: policy.checkin || null, checkout: policy.checkout || null }
-      : null
   return j
 }
 

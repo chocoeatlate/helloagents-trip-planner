@@ -15,6 +15,8 @@ export interface Attraction {
   address: string
   location: Location
   visit_duration: number
+  duration_basis?: string
+  duration_source?: string | null
   official_name?: string
   visit_period?: string
   visit_start?: string
@@ -197,18 +199,9 @@ export interface HubPrompt {
   options: { id: string; name: string; category: string; address: string }[]
 }
 
-export interface HotelPolicy {
-  hotel_id: string
-  before_checkin: boolean
-  after_checkout: boolean
-  checkin?: string | null
-  checkout?: string | null
-}
-
 export interface JourneyInput {
   arrival_id?: string
   departure_id?: string
-  policy?: HotelPolicy | null
   arrival_time: string
   departure_time: string
   arrival_place: string
@@ -236,6 +229,8 @@ export interface JourneyResult {
   windows: {本地开始:string,本地截止:string,允许景点:boolean}[]
   events: {start: string,end: string,title: string,basis: string,leg?: TravelLeg}[]
   generated: string
+  hotel_arrival?: string | null
+  hotel_departure?: string | null
   checkin_day: string | null
   checkout_day: string | null
   costs: {

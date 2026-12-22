@@ -47,7 +47,7 @@
       </a-radio-group>
       <fieldset v-if="draftJourney && tripPlan?.original_request" :disabled="regenerating">
         <JourneyFields v-model="draftJourney" :form="tripPlan.original_request"
-          :hub="replanHub" :hotel="legacyHotel ? undefined : tripPlan.days.find(d => d.hotel)?.hotel"
+          :hub="replanHub"
           @resolved="replanError = ''" />
         <PreferenceFields v-model="draftJourney" :settings="draftPreferences" />
       </fieldset>
@@ -352,7 +352,11 @@
                       <!-- 查看模式 -->
                       <div v-else>
                         <p><strong>地址:</strong> {{ item.address }}</p>
-                        <p><strong>游览时长:</strong> {{ item.visit_duration }}分钟</p>
+                        <p><strong>预计游览 {{ item.visit_duration }} 分钟</strong></p>
+                        <p v-if="item.duration_basis" class="cost-note">
+                          <a v-if="item.duration_source" :href="item.duration_source" target="_blank" rel="noopener noreferrer">{{ item.duration_basis }} ↗</a>
+                          <template v-else>{{ item.duration_basis }}</template>
+                        </p>
                         <p><strong>描述:</strong> {{ item.description }}</p>
                         <p v-if="item.rating"><strong>评分:</strong> {{ item.rating }}⭐</p>
                       </div>
@@ -399,13 +403,14 @@
                       </div>
                       <a :href="'https://uri.amap.com/marker?position=' + shop.location.longitude + ',' + shop.location.latitude + '&name=' + encodeURIComponent(shop.name)"
                         target="_blank" rel="noopener noreferrer" :aria-label="'在高德地图查看' + shop.name">{{ shop.name }} ↗</a>
-                      <div class="cost-note">{{ shop.cuisine }} · <template v-if="shop.walk_round_trip_minutes != null">步行往返约 {{ shop.walk_round_trip_minutes }} 分钟</template><template v-else>直线 {{ distance(shop.distance_m) }}</template></div>
+                      <div class="cost-note">{{ shop.cuisine }} · <template v-if="shop.walk_round_trip_minutes != null">步行往返约 {{ shop.walk_round_trip_minutes }} 分钟</template><template v-else>距景点直线 {{ distance(shop.distance_m) }}</template></div>
+                      <div v-if="!shop.hours" class="cost-note">营业时间待确认</div>
                       <div v-if="shop.address" class="cost-note">{{ shop.address }}</div>
                     </article>
                   </div>
-                  <div v-else class="cost-note">附近暂无评分和时段合适的门店，可按自己的口味选择。</div>
+                  <div v-else-if="meal.area !== '自行安排'" class="cost-note">附近暂无合适的门店，可自行选择。</div>
                 </section>
-                <p class="cost-note">餐厅仅供选择，未加入地图主路线。步行往返需从用餐时段内留出，未另加绕行时间。</p>
+                <p v-if="day.meals.some(m => m.restaurants?.length)" class="cost-note">餐厅仅供参考，可自由选择。用餐已留时间，未计算到店绕行。</p>
               </template>
             </a-collapse-panel>
           </a-collapse>
