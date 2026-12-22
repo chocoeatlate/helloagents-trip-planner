@@ -27,7 +27,7 @@ def _meals(half):
             if not half or t == "lunch"]
 
 
-def alternative_plans(request, rules, forecast, catalog, unavailable=None):
+def alternative_plans(request, rules, forecast, catalog, unavailable=None, *, windows=None):
     """依次尝试不同地理中心，优先放置必去景点。每一份仍须走同一套验证流程。"""
     if unavailable is None:
         unavailable = set()
@@ -38,6 +38,9 @@ def alternative_plans(request, rules, forecast, catalog, unavailable=None):
     levels = [weather.get(day, 0) for day in dates]
     drizzle = {w.date for w in forecast if light_rain(w)}
     capacity = [150 if i + 1 in half else 390 for i in range(len(dates))]
+    if windows is not None:
+        # 仅把真实可用的时段分给备选景点，给接驳和等候留余量。
+        capacity = [max(0, w.available - 60) if w.allow_visits and w.available >= 90 else 0 for w in windows]
     points, labels, kinds = {}, {}, {}
     for row in catalog:
         name = row.get("地点")
@@ -65,6 +68,10 @@ def alternative_plans(request, rules, forecast, catalog, unavailable=None):
 
     targets = [max(rules.min_places or 1, 3 if i+1 not in half and full_program(request, rules) else 1)
                for i in range(len(dates))]
+    if windows is not None:
+        targets = [max(rules.min_places or 1, 3 if full_program(request,rules) and
+                   (w.normal or capacity[i] >= 390) else 1) if capacity[i] else 0
+                   for i,w in enumerate(windows)]
     if len(points) < sum(targets):
         return
     seen = set()
@@ -77,6 +84,8 @@ def alternative_plans(request, rules, forecast, catalog, unavailable=None):
         free = capacity.copy()
 
         def allowed(i, name):
+            if windows is not None and not capacity[i]:
+                return False
             if rules.max_places and len(stops[i]) >= rules.max_places:
                 return False
             if levels[i] >= 2:

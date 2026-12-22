@@ -152,15 +152,20 @@ def restaurant_choices(city, point, meal, allowance, excluded, request=None, con
     return result
 
 
-def attach_dining(city: str, days: list[DayPlan], request=None, constraints=None):
+def attach_dining(city: str, days: list[DayPlan], request=None, constraints=None, *, anchors=None):
     used = set()
-    for day in days:
+    for i, day in enumerate(days):
         last = len(day.attractions) - 1
         for meal in day.meals:
             index = 0 if meal.type == "breakfast" else last if meal.type == "dinner" else last // 2
             if meal.start_time:
                 index = meal.stop_index
-            stop = day.hotel if index < 0 else day.attractions[index]
+            base = anchors[i] if anchors is not None else day.hotel
+            stop = base if index < 0 else day.attractions[index]
+            if stop is None:
+                meal.area = "自行安排"
+                meal.restaurants = []
+                continue
             meal.area = stop.name
             meal.restaurants = restaurant_choices(city, stop.location, meal.type, meal.estimated_cost, used,
                                                   request, constraints, meal.start_time, meal.minutes, day.date)

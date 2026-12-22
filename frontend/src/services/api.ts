@@ -1,5 +1,5 @@
 import axios from 'axios'
-import type { JourneyInput, SearchResults, PhotoCredit, TripFormData, TripPlan, TripPlanResponse } from '@/types'
+import type { JourneyInput, PhotoCredit, TripFormData, TripPlan, TripPlanResponse } from '@/types'
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'
 
@@ -137,16 +137,7 @@ export async function getAttractionPhotos(city: string, name: string): Promise<{
 function inputError(detail: any): string {
   if (typeof detail === 'string') return detail
   const first = detail?.[0]
-  if (first?.loc?.includes('confirmed')) return '请核对已填的班次日期、时刻和直达信息，并勾选确认。'
-  if (first?.loc?.includes('journey') && first.loc.includes('origin')) return '请填写完整的出发城市和出发站或机场名称。'
+  if (first?.loc?.includes('arrival_time') || first?.loc?.includes('departure_time')) return '请填写具体抵达与离开时刻。'
   if (first?.msg?.startsWith('Value error, ')) return first.msg.slice(13)
-  return '请检查日期、人数和预订信息，填写完整后再试。'
-}
-
-export async function transportOptions(form: TripFormData) {
-  try {
-    return (await apiClient.post<SearchResults>('/api/trip/transport', form)).data
-  } catch (err: any) {
-    throw new Error(inputError(err.response?.data?.detail))
-  }
+  return '请检查抵离时刻、人数和住宿信息，填写完整后再试。'
 }

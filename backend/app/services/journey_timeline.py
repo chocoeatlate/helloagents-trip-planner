@@ -1,14 +1,15 @@
 """以真实到达时刻和逆推的离站时刻限定本地活动。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
+from ..models.journey import JourneyError
 from ..models.schemas import Meal
-from .connections import event, plus
-from .intercity import DRIVE, JourneyError, minutes, moment, stamp
+from .connections import event, minutes, moment, plus, stamp
 from .timetable import (
     full_program,
     hours_for,
+    light_rain,
     needs_verified_hours,
     suitable_evening,
     weather_level,
@@ -33,6 +34,7 @@ class Window:
     before: list
     after: list
     direct: bool = False
+    allow_visits: bool = True
 
     @property
     def capacity(self):
@@ -45,25 +47,23 @@ class Window:
     def facts(self):
         return dict(
             日期=self.date,
-            起点=self.origin.name if self.origin else "",
+            起点=self.origin.name if self.origin else "首个活动开始",
             终点=self.finish.name if self.finish else "末站结束",
             用餐=self.meals,
             本地开始=stamp(self.start),
             本地截止=stamp(self.end),
             普通完整日=self.normal,
             游览含市内交通可用分钟=self.available,
-            允许景点=self.available >= 90,
+            允许景点=self.allow_visits and self.available >= 90,
         )
 
 
 def build_windows(req, choice):
-    j, out, back, hotel = req.journey, choice.out, choice.back, choice.hotel
+    j, hotel = req.journey, choice.hotel
     stay = j.stay
     checkin = moment(choice.checkin_day, (stay and stay.checkin) or "14:00")
     checkout = moment(choice.last, (stay and stay.checkout) or "12:00")
-    first = out.end.date().isoformat()
-    if hotel and out.end.hour < 6 and not (stay and stay.night_desk and choice.checkin_day < first):
-        raise JourneyError("凌晨到店需要确认前一晚客房和夜间接待，请填写相应预订或改选白天抵达。")
+    first = choice.start.date().isoformat()
     windows = []
     for index in range(req.travel_days):
         date = (moment(req.start_date, "00:00") + timedelta(days=index)).date().isoformat()
@@ -71,12 +71,15 @@ def build_windows(req, choice):
         before, after = [], []
         start, end = moment(date, "09:00"), moment(date, "21:00")
         origin = finish = hotel
-        if date < first:
-            windows.append(Window(date, start, start, None, None, False, False, [], [], []))
+        if date < first or date > choice.last:
+            edge = moment(date, j.arrival_time if date < first else j.departure_time)
+            windows.append(
+                Window(date, edge, edge, None, None, False, False, [], [], [], allow_visits=False)
+            )
             continue
         direct = False
         if date == first:
-            start = out.end
+            start = choice.start
             if hotel:
                 if start < checkin and stay and stay.early_storage:
                     before.append(
@@ -110,25 +113,29 @@ def build_windows(req, choice):
                         )
                     )
                     start = plus(start, 30)
-                if out.end.hour < 6:
-                    start = max(start, plus(out.end, 480))
-                    before.append(
-                        event(datetime.fromisoformat(before[-1]["end"]), start, "抵达后休息", "规划预留")
-                    )
+                if choice.start.hour < 6:
+                    # 凌晨到店后优先休息。当日早离时退房和接驳优先于默认休息时长。
+                    rest_end = plus(choice.start, 480)
+                    if first == choice.last:
+                        rest_end = min(rest_end, plus(min(checkout, choice.end), -25))
+                    if start < rest_end:
+                        before.append(event(start, rest_end, "抵达后休息", "规划预留"))
+                        start = rest_end
             else:
-                origin = out.point
+                origin = choice.entry
                 finish = None
-            start = max(start, moment(date, "08:00"))
+            if first != choice.last or (not hotel and choice.end > moment(date, "08:00")):
+                start = max(start, moment(date, "08:00"))
         if date == choice.last:
-            limit = back.start if back else end
+            limit = choice.end
             if hotel:
-                # 有寄存时回店领行李。无寄存时退房后随身携带，末站可直达返程枢纽。
+                # 有寄存时回店领行李。无寄存时退房后随身携带，末站可直达离开地点。
                 target = moment(date, "09:00")
                 if date == first:
                     target = max(target, plus(start, 25))
                 leave = min(checkout, limit, target)
-                if leave < plus(moment(date, "00:00"), 25):
-                    raise JourneyError("退房时间跨越前一天，请改选较晚返程。")
+                if plus(leave, -25) < choice.start:
+                    raise JourneyError("入住后没有足够的退房时间，请推迟离开。")
                 keep = bool(stay and stay.late_storage and limit > plus(leave, 120))
                 before.append(
                     event(
@@ -139,25 +146,19 @@ def build_windows(req, choice):
                     )
                 )
                 if date == first and plus(leave, -25) < start:
-                    raise JourneyError("入住休息和退房时间冲突，请改选更晚的返程。")
+                    raise JourneyError("入住休息和退房时间冲突，请推迟离开时间。")
                 start = min(limit, max(leave, moment(date, "08:00")))
                 if keep:
                     end = min(end, plus(limit, -20))
                     after.append(
                         event(end, plus(end, 20), "回酒店领取行李", "用户确认可寄存 · 预留20分钟")
                     )
-                elif back and back.service["mode"] != DRIVE and limit > plus(start, 120):
-                    finish, direct = back.point, True
-                elif not back:
-                    finish = None
-            elif back:
-                finish = back.point
-                direct = back.service["mode"] != DRIVE
-            if direct:
-                limit = plus(
-                    datetime.fromisoformat(back.service["departure"]), -back.service["advance"] - 10
-                )
-            end = min(end, limit)
+                elif not choice.direct:
+                    finish = hotel if choice.exit else None
+            if choice.direct:
+                finish, direct = choice.exit, True
+            # 用户给定的时间是硬边界。夜间仅允许必要的接驳与酒店手续。
+            end = limit if direct and start >= end else min(end, limit)
         if half:
             if (
                 "下午" in " ".join([req.free_text_input or "", *req.revisions])
@@ -167,7 +168,8 @@ def build_windows(req, choice):
                 start = max(start, moment(date, "13:00"))
             end = min(end, plus(start, 300))
         end = max(start, end)
-        if date == first and out.end.hour >= 22:
+        late = (date == first and choice.start.hour >= 18) or end <= moment(date, "08:00")
+        if date == first and choice.start.hour >= 22 and not direct:
             end = start
         normal = date != first and date != choice.last and not half
         meals = []
@@ -187,13 +189,17 @@ def build_windows(req, choice):
         if half and not meals:
             end = min(end, plus(start, 240))
         windows.append(
-            Window(date, start, end, origin, finish, half, normal, meals, before, after, direct)
+            Window(
+                date, start, end, origin, finish, half, normal, meals, before, after, direct, not late
+            )
         )
     return windows
 
 
 def orders(inspector, day, required, editing, req, rules, window):
     items = day.attractions
+    if (not window.allow_visits or window.available < 90) and items:
+        return
     if editing:
         yield tuple(items)
         return
@@ -217,7 +223,7 @@ def orders(inspector, day, required, editing, req, rules, window):
 
             # 先按地理距离缩小排列集，最终按高德各有向路段排程。
             def estimate(path):
-                points = [window.origin, *path]
+                points = [p for p in [window.origin, *path] if p]
                 if window.finish:
                     points.append(window.finish)
                 return sum(meters(a.location, b.location) for a, b in zip(points, points[1:]))
@@ -230,7 +236,8 @@ def orders(inspector, day, required, editing, req, rules, window):
 
 def place_day(req, day, window, order, inspector, rules):
     current = window.start
-    previous = window.origin
+    # 未指定抵达点的无住宿行程从第一处实际活动开始，不生成虚拟接驳。
+    previous = window.origin or (order[0] if order else window.finish)
     events, legs, meals, sights = [], [], [], []
     waits = 0
     pending = set(window.meals)
@@ -242,16 +249,6 @@ def place_day(req, day, window, order, inspector, rules):
             previous = stop
             return
         mode = req.transportation
-        if mode == "自驾" and (
-            (window.direct and stop is window.finish)
-            or (
-                req.journey.no_stay
-                and previous is window.origin
-                and hasattr(previous, "kind")
-                and not req.journey.parking
-            )
-        ):
-            mode = "混合"
         leg = inspector._leg(req.city, previous, stop, mode, day.date, current.strftime("%H:%M"))
         if not leg:
             raise ReviewError(f"查不到{previous.name}到{stop.name}的可用路线")
@@ -277,19 +274,26 @@ def place_day(req, day, window, order, inspector, rules):
         wait(moment(day.date, dict(breakfast="08:00", lunch="11:30", dinner="17:00")[kind]))
         if current > moment(day.date, dict(breakfast="10:30", lunch="14:30", dinner="20:00")[kind]):
             raise ReviewError(label + "过晚，请减少景点或更换顺序")
+        if index < 0 and not window.origin and order:
+            index = 0
         meal = Meal(
             name=label,
             type=kind,
             minutes=length,
             start_time=current.strftime("%H:%M"),
-            area=previous.name,
+            area=previous.name if previous else "自行安排",
             stop_index=index,
             estimated_cost=amount,
             allowance=amount,
         )
         meals.append(meal)
         events.append(
-            event(current, plus(current, length), f"{label} · {previous.name}附近", "时间和餐费预留")
+            event(
+                current,
+                plus(current, length),
+                f"{label} · {previous.name}附近" if previous else f"{label} · 自行安排",
+                "时间和餐费预留",
+            )
         )
         current = plus(current, length)
         pending.remove(kind)
@@ -364,13 +368,20 @@ def place_day(req, day, window, order, inspector, rules):
     ):
         move(window.finish)
     if current > window.end:
-        raise ReviewError("来不及完成用餐、游览和接驳，请改选更晚返程或减少景点")
+        raise ReviewError("来不及完成用餐、游览和接驳，请调整离开时间或减少景点")
     used = minutes(window.start, current)
     meal_time = sum(m.minutes for m in meals)
     if window.half and used - meal_time > 240:
         raise ReviewError("半天行程超过四小时活动上限")
-    route = [p.name for p in [window.origin, *sights, window.finish] if p]
-    description = " → ".join(route) if sights or legs else "交通、酒店手续与休息"
+    route = []
+    for point in (window.origin, *sights, window.finish):
+        if point and (not route or point.name != route[-1]):
+            route.append(point.name)
+    description = (
+        " → ".join(route)
+        if sights or legs
+        else ("酒店手续、用餐或休息" if day.hotel else "抵离与自由时间")
+    )
     result = day.model_copy(
         update=dict(
             legs=legs,
@@ -415,13 +426,25 @@ def schedule_local(req, plan, windows, inspector, editing):
         for order in orders(inspector, day, required, editing, req, plan.constraints, w):
             if sum(a.visit_duration for a in order) > w.available:
                 continue
+            outdoors = [a for a in order if a.exposure == "户外"]
+            short_pair = (
+                light_rain(weather) and len(outdoors) == 2 and all(a in required for a in outdoors)
+            )
+            if short_pair and not editing:
+                order = tuple(
+                    a.model_copy(update={"visit_duration": min(45, a.visit_duration)})
+                    if a in outdoors
+                    else a
+                    for a in order
+                )
             if (
                 severity == 2
                 and any(a.exposure != "室内" for a in order)
                 or severity == 1
-                and sum(a.exposure == "户外" for a in order) > 1
+                and len(outdoors) > 1
+                and not (short_pair and (not editing or sum(a.visit_duration for a in outdoors) <= 90))
             ):
-                fault = "天气不适宜，请将户外活动改为室内场馆"
+                fault = "天气不适宜，请缩减户外活动或改为室内场馆"
                 continue
             try:
                 result, local = place_day(req, day, w, order, inspector, plan.constraints)
@@ -438,6 +461,23 @@ def schedule_local(req, plan, windows, inspector, editing):
             events.extend([*w.before, *local, *after])
             break
         else:
-            raise ReviewError(fault)
+            # 极短的停留必须先保证能从抵达点去离开点，不为凑餐次挤掉必要路程。
+            if not w.direct or required or (editing and day.attractions) or not w.origin:
+                raise ReviewError(fault)
+            for keep in range(len(w.meals), -1, -1):
+                try:
+                    result, local = place_day(
+                        req, day, replace(w, meals=w.meals[:keep]), (), inspector, plan.constraints
+                    )
+                except ReviewError as exc:
+                    fault = str(exc)
+                    continue
+                if w.available >= 180 and result.used_minutes + 90 <= w.capacity:
+                    raise ReviewError(fault)
+                selected.append(result)
+                events.extend([*w.before, *local, *w.after])
+                break
+            else:
+                raise ReviewError(fault)
     plan.days = selected
     return events

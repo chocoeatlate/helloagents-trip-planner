@@ -9,7 +9,6 @@ from hello_agents import SimpleAgent
 from pydantic import ValidationError
 
 from ..services.llm_service import get_llm
-from ..services.connections import TRANSPORT_PROMPT
 from ..services.journey_planner import plan_journey
 from ..services.alternative_plans import alternative_plans
 from ..services.timetable import full_program
@@ -81,7 +80,7 @@ def _draft_sources(request, rules, forecast, catalog, checkpoint, feedback, unav
 
 # ============ Agent提示词 ============
 
-HOTEL_AGENT_PROMPT = """你是酒店推荐专家。输入是高德查询的真实候选酒店及其位置。跨城旅行按候选游览区域、抵离枢纽、同行人和间数估算每间房预算，不假定房型库存、接待、寄存或入住政策。
+HOTEL_AGENT_PROMPT = """你是酒店推荐专家。输入是高德查询的真实候选酒店及其位置。按候选游览区域、可选抵离地点、同行人和间数估算每间房预算，不假定房型库存、接待、寄存或入住政策。
 结合当地消费水平、入住日期、门店名称和档次，逐一估算普通房每间每晚人民币预算，青旅按单床位。
 只返回 JSON 对象，键为每家候选酒店的 id 字符串，值含 type 和 price。例如 {"0":{"type":"经济型酒店","price":220}}。
 type 只能选经济型酒店、舒适型酒店、豪华酒店、民宿或青年旅舍。price 为合理的正整数，不能按预算虚构折扣。
@@ -103,7 +102,7 @@ PLANNER_AGENT_PROMPT = """你是行程规划专家。按用户日期、交通偏
   }],
   "overall_suggestions":"按天气和偏好给出实用建议"
 }
-只填以上字段。游览时长为分钟，逐项费用为人均人民币整数。禁止指定酒店。目的地游先排景点再选酒店，跨城游仅在给定枢纽、酒店和本地可用时段内安排景点，交通日可空，跨城餐次由规则层安排。
+只填以上字段。游览时长为分钟，逐项费用为人均人民币整数。禁止指定酒店。有抵离时刻时，严格遵守每日可用时段，不猜测未指定的起终点。抵离日可不游览，餐次由程序安排，meals填空数组。
 地址坐标、天气、交通和预算总计由检查员补全。描述不引用其他景点和游览顺序。
 每餐 name 只写当地菜品或小吃组合，不写地名、店名、酒店早餐或位置，系统会按最终游览顺序建议用餐区域。"""
 
@@ -115,7 +114,6 @@ class MultiAgentTripPlanner:
         """初始化多智能体系统"""
         self.llm = get_llm()
         # 高德检索与天气查询直接读取结构化响应，避免模型改写地点或预报。
-        self.transport_agent = SimpleAgent(name="跨城交通规划", llm=self.llm, system_prompt=TRANSPORT_PROMPT)
         self.intent_agent = SimpleAgent(name="旅行需求提取", llm=self.llm, system_prompt=INTENT_PROMPT)
         self.planner_agent = SimpleAgent(name="行程规划专家", llm=self.llm, system_prompt=PLANNER_AGENT_PROMPT)
         self.hotel_agent = SimpleAgent(name="酒店推荐专家", llm=self.llm, system_prompt=HOTEL_AGENT_PROMPT)
@@ -234,19 +232,7 @@ class MultiAgentTripPlanner:
 
     def review_journey(self, plan):
         request = plan.original_request.model_copy(deep=True)
-        j = request.journey
-        for key, field in (("out","out_id"),("back","back_id")):
-            part = plan.journey.get(key)
-            if not part:
-                continue
-            service = part["service"]
-            if service["mode"]=="自驾":
-                j.mode = "自驾"
-            elif service["source"]!="用户提供":
-                setattr(j,field,service["id"])
-        reviewed = plan_journey(self,request,None,None,_retry_call,edited=plan)
-        reviewed.original_request = plan.original_request
-        return reviewed
+        return plan_journey(self, request, None, None, _retry_call, edited=plan)
 
     @staticmethod
     def _budget_hint(request: TripRequest) -> str:

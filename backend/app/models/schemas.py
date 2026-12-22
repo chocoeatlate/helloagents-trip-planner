@@ -13,14 +13,14 @@ class TripRequest(BaseModel):
     """旅行规划请求"""
     journey: JourneyInput | None = None
     city: str = Field(..., description="目的地城市", example="北京")
-    start_date: str = Field(..., description="开始日期 YYYY-MM-DD", example="2025-06-01")
-    end_date: str = Field(..., description="结束日期 YYYY-MM-DD", example="2025-06-03")
+    start_date: str = Field(..., description="抵达日期 YYYY-MM-DD", example="2025-06-01")
+    end_date: str = Field(..., description="离开日期 YYYY-MM-DD", example="2025-06-03")
     travel_days: int = Field(..., description="旅行天数", ge=1, le=30, example=3)
-    budget_limit: int | None = Field(None, gt=0, le=10000000, description="全程人均上限（元）")
+    budget_limit: int | None = Field(None, gt=0, le=10000000, description="目的地人均预算上限（元）")
     half_days: list[int] = Field(default_factory=list, description="只有半天的日期序号，从1开始")
     travelers: list[Literal["亲子", "朋友", "情侣", "有老人"]] = Field(default_factory=list)
     revisions: list[str] = Field(default_factory=list)
-    transportation: str = Field(..., description="交通方式", example="公共交通")
+    transportation: str = Field(..., description="市内交通方式", example="公共交通")
     accommodation: str = Field(..., description="住宿偏好", example="经济型酒店")
     preferences: List[str] = Field(default=[], description="旅行偏好标签", example=["历史文化", "美食"])
     free_text_input: Optional[str] = Field(default="", description="额外要求", example="希望多安排一些博物馆")
@@ -46,8 +46,10 @@ class TripRequest(BaseModel):
             raise ValueError("旅行天数应与起止日期一致，且结束日期不得早于开始日期")
         if any(index < 1 or index > self.travel_days for index in self.half_days):
             raise ValueError("半天安排必须在旅行日期内")
+        if self.journey:
+            self.journey.bounds(self.start_date, self.end_date)
         return self
-    
+
     class Config:
         json_schema_extra = {
             "example": {
@@ -55,12 +57,18 @@ class TripRequest(BaseModel):
                 "start_date": "2025-06-01",
                 "end_date": "2025-06-03",
                 "travel_days": 3,
+                "journey": {"arrival_time": "10:00", "departure_time": "16:30"},
                 "transportation": "公共交通",
                 "accommodation": "经济型酒店",
                 "preferences": ["历史文化", "美食"],
                 "free_text_input": "希望多安排一些博物馆"
             }
         }
+
+
+class DestinationRequest(TripRequest):
+    """新规划必须填写抵离时刻。旧行程反序列化仍使用 TripRequest。"""
+    journey: JourneyInput
 
 
 class POISearchRequest(BaseModel):

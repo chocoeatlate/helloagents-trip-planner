@@ -40,14 +40,14 @@
     <a-modal v-model:open="replanning" :width="draftJourney ? 820 : 540" title="基于当前行程重新规划" ok-text="生成新版" cancel-text="取消"
       :confirm-loading="regenerating" :closable="!regenerating" :mask-closable="!regenerating" :keyboard="!regenerating"
       :cancel-button-props="{ disabled: regenerating }" :ok-button-props="{ disabled: !changes.trim() && !draftJourney }" @ok="submitReplan">
-      <p>保留原城市、日期和出行条件，结合已保存的手动修改与追加要求重排。新版生成后可恢复上一版。</p>
+      <p>保留城市与日期，按抵离时刻、已保存的修改与追加要求重排。新版生成后可恢复上一版。</p>
       <fieldset v-if="draftJourney && tripPlan?.original_request" :disabled="regenerating">
         <JourneyFields v-model="draftJourney" :form="tripPlan.original_request" />
       </fieldset>
       <label for="changes">希望怎样调整</label>
       <a-textarea id="changes" v-model:value="changes" :disabled="regenerating" :maxlength="1500"
         placeholder="例如保留博物馆，去掉步行街，换成更适合孩子的室内活动" :rows="4" />
-      <p style="margin: 16px 0 5px">全程人均预算上限（元，可留空）</p>
+      <p style="margin: 16px 0 5px">目的地人均预算上限（元，可留空）</p>
       <a-input-number v-model:value="newBudget" :disabled="regenerating" :min="1" :max="10000000" :precision="0" />
       <div v-if="regenerating" role="status">
         <a-progress :percent="replanProgress" status="active" />
@@ -93,12 +93,12 @@
             <a-card id="overview" :title="`${tripPlan.city}旅行计划`" :bordered="false" class="overview-card">
               <div class="overview-content">
                 <div v-if="tripPlan.journey" class="info-item">
-                  <span class="info-label">跨城出行</span>
-                  <span class="info-value">{{ tripPlan.original_request?.journey?.origin }} → {{ tripPlan.city }} · {{ tripPlan.journey.out.service.mode }}{{ tripPlan.journey.back ? ' · 含返程' : ' · 单程' }}</span>
-                  <span class="cost-note">在“重新规划”中可更换交通或酒店</span>
+                  <span class="info-label">目的地停留</span>
+                  <span class="info-value">{{ tripPlan.journey.arrival.replace('T', ' ') }} 至 {{ tripPlan.journey.departure.replace('T', ' ') }}</span>
+                  <span class="cost-note">可在“重新规划”中修改抵离时间、地点或住宿</span>
                 </div>
                 <div class="cost-note" v-if="tripPlan.original_request?.travelers?.length">同行 · {{ tripPlan.original_request.travelers.join('、') }}</div>
-                <div class="info-item">
+                <div v-if="!tripPlan.journey" class="info-item">
                   <span class="info-label">📅 日期:</span>
                   <span class="info-value">{{ tripPlan.start_date }} 至 {{ tripPlan.end_date }}</span>
                 </div>
@@ -380,7 +380,7 @@
               <template v-else>
                 <section v-for="(meal, index) in day.meals" :key="index" class="meal-block">
                   <div class="meal-heading">
-                    <strong>{{ getMealLabel(meal.type) }} · 推荐在{{ meal.area || mealArea(day, meal.type) }}附近用餐</strong>
+                    <strong>{{ getMealLabel(meal.type) }} · {{ meal.area === '自行安排' ? '自行安排' : '推荐在' + (meal.area || mealArea(day, meal.type)) + '附近用餐' }}</strong>
                     <span><template v-if="meal.minutes">{{ meal.start_time }} · {{ meal.minutes }} 分钟 · </template>人均预留 ¥{{ meal.estimated_cost }}</span>
                   </div>
                   <div v-if="meal.business_area" class="meal-area">推荐商圈 · {{ meal.business_area }}</div>
@@ -468,7 +468,7 @@ import jsPDF from 'jspdf'
 import { getAttractionPhotos, reviewTrip, replanTrip } from '@/services/api'
 import JourneyFields from './JourneyFields.vue'
 import JourneyResult from './JourneyResult.vue'
-import { cleanJourney } from '@/journey'
+import { cleanJourney, validateStay } from '@/journey'
 import type { DayPlan, JourneyInput, PhotoCredit, TripPlan } from '@/types'
 
 const router = useRouter()
@@ -512,6 +512,10 @@ const replacePlan = async (updated: TripPlan) => {
 const submitReplan = async () => {
   const current = tripPlan.value
   if (!current || regenerating.value || (!changes.value.trim() && !draftJourney.value)) return
+  if (draftJourney.value) {
+    replanError.value = validateStay(draftJourney.value, current.start_date, current.end_date)
+    if (replanError.value) return
+  }
   const controller = new AbortController()
   activeReplan = controller
   replanProgress.value = 0
@@ -519,7 +523,7 @@ const submitReplan = async () => {
   regenerating.value = true
   replanError.value = ''
   try {
-    const updated = await replanTrip(current, changes.value.trim() || '按表单更新交通与住宿，保留其他需求', newBudget.value, (percent, text) => {
+    const updated = await replanTrip(current, changes.value.trim() || '按表单更新抵离与住宿，保留其他需求', newBudget.value, (percent, text) => {
       replanProgress.value = percent
       replanStatus.value = text
     }, controller.signal, draftJourney.value ? cleanJourney(draftJourney.value) : undefined)
@@ -550,7 +554,13 @@ let map: any = null
 onMounted(async () => {
   const data = sessionStorage.getItem('tripPlan')
   if (data) {
-    tripPlan.value = JSON.parse(data)
+    const saved: TripPlan = JSON.parse(data)
+    if (saved.journey && !saved.journey.arrival) {
+      message.info('请填写抵离时间后重新规划。')
+      await router.replace('/')
+      return
+    }
+    tripPlan.value = saved
     // 加载景点图片
     void loadAttractionPhotos()
     // 等待DOM渲染完成后初始化地图
@@ -1153,13 +1163,12 @@ const addAttractionMarkers = (AMap: any) => {
   })
 
   // 添加标记到地图
-  const cross = tripPlan.value.journey
-  const hubs = [cross?.out, cross?.back].flatMap(item =>
-    item && !item.service.distance ? [item.point] : [])
-  if (cross?.out.service.distance && !tripPlan.value.hotel_nights) hubs.push(cross.out.point)
-  for (const {name, location} of new Map(hubs.map(h => [h.name, h])).values()) {
+  const stay = tripPlan.value.journey
+  const hubs = [stay?.arrival_place, stay?.departure_place].flatMap(point => point ? [point] : [])
+  for (const {name,location,poi_id} of new Map(hubs.map(h => [h.poi_id,h])).values()) {
+    const label = [stay?.arrival_place?.poi_id === poi_id ? '抵达' : '', stay?.departure_place?.poi_id === poi_id ? '离开' : ''].filter(Boolean).join(' / ')
     markers.push(new AMap.Marker({position: [location.longitude, location.latitude], title: name,
-      label: {content: '跨城接驳', offset: new AMap.Pixel(0, -30)}}))
+      label: {content: label, offset: new AMap.Pixel(0, -30)}}))
   }
   if (markers.length) map.add(markers)
 
@@ -1170,7 +1179,7 @@ const addAttractionMarkers = (AMap: any) => {
     const marker = new AMap.Marker({
       position: [hotel.location.longitude, hotel.location.latitude],
       title: hotel.name,
-      label: { content: cross ? '酒店' : '酒店 · 起终点', offset: new AMap.Pixel(0, -30) }
+      label: { content: stay ? '酒店' : '酒店 · 起终点', offset: new AMap.Pixel(0, -30) }
     })
     markers.push(marker)
     map.add(marker)
@@ -1186,19 +1195,13 @@ const addAttractionMarkers = (AMap: any) => {
   const days = tripPlan.value.days
   days.forEach((day, i) => {
     const origin = tripPlan.value?.hotel_nights ? day.hotel : days[i - 1]?.hotel
-    const points = [...hubs, day.hotel, ...day.attractions, cross?.out.point, cross?.back?.point]
-    const stops: ({name:string, location?: {longitude:number, latitude:number} | null} | undefined | null)[] = cross
-      ? [...day.legs.map(leg => leg.origin), day.legs[day.legs.length - 1]?.destination].map(name => points.find(p => p?.name === name))
+    const points = [...hubs, day.hotel, ...day.attractions, ...days.map(d => d.hotel)]
+    const legs = stay
+      ? stay.events.flatMap(e => e.start.startsWith(day.date) && e.leg ? [e.leg] : [])
+      : day.legs
+    const stops = stay
+      ? [...legs.map(leg => leg.origin), legs[legs.length - 1]?.destination].map(name => points.find(p => p?.name === name))
       : [origin, ...day.attractions, day.hotel]
-    if (cross) {
-      if (cross.out.service.mode !== '自驾' && day.hotel && day.date === cross.out.end.slice(0, 10)) {
-        stops.unshift(cross.out.point, day.hotel)
-      }
-      if (cross.back && day.hotel && cross.back.service.mode !== '自驾' && day.date === cross.checkout_day
-          && day.legs[day.legs.length - 1]?.destination !== cross.back.point.name) {
-        stops.push(day.hotel, cross.back.point)
-      }
-    }
     const path = stops.flatMap(stop => stop?.location
       ? [[stop.location.longitude, stop.location.latitude]] : [])
     if (path.length < 2) return

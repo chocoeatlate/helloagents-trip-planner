@@ -1,5 +1,5 @@
 <template>
-  <a-card id="budget" title="全程费用明细" :bordered="false" class="trip-card">
+  <a-card id="budget" title="目的地费用明细" :bordered="false" class="trip-card">
     <div class="totals">
       <span
         >{{ data.costs.unknown.length ? '已知及预留小计' : '预估合计' }}
@@ -10,6 +10,7 @@
       >
       <span v-if="plan.budget_limit">人均上限 ¥{{ plan.budget_limit }}</span>
     </div>
+    <p>仅统计目的地内住宿、餐饮、门票、市内交通、接驳和其他预留，不含往返目的地的大交通费用。</p>
     <table>
       <thead>
         <tr>
@@ -33,32 +34,16 @@
       <template v-if="data.costs.unknown.length"> · {{ data.costs.unknown.join('、') }}</template>
     </p>
   </a-card>
-  <a-card title="跨城交通与住宿" :bordered="false" class="trip-card">
-    <section v-for="(s, i) in services" :key="i">
-      <strong>{{ i ? '返程' : '去程' }} · {{ s.mode }} {{ s.number }} · 直达</strong>
-      <div class="route">
-        {{ fmt(s.departure) }} {{ s.origin }} → {{ fmt(s.arrival) }} {{ s.destination }}
-      </div>
-      <div>
-        {{ duration(s.minutes) }} · {{ s.seat || (s.distance ? '全车' : '席位或舱位待确认') }} ·
-        {{ amount(s.fare) }}{{ s.distance ? '/车' : '/人' }}
-        <template v-if="s.distance">
-          · {{ (s.distance / 1000).toFixed(1) }} 公里 · 含休息 {{ s.rest }} 分钟</template
+  <a-card title="抵离与住宿" :bordered="false" class="trip-card">
+    <section v-for="line in endpoints" :key="line.title">
+      <strong>{{ line.title }} · {{ fmt(line.time) }}</strong>
+      <div v-if="line.place">
+        <a :href="marker(line.place.location, line.place.name)" target="_blank" rel="noopener"
+          >{{ line.place.name }} ↗</a
         >
+        <small> · 高德地点</small>
       </div>
-      <div v-if="s.from_point && s.to_point">
-        <a :href="marker(s.from_point, s.mapped_from || s.origin)" target="_blank" rel="noopener"
-          >查看出发点</a
-        >
-        ·
-        <a :href="marker(s.to_point, s.mapped_to || s.destination)" target="_blank" rel="noopener"
-          >查看到达点</a
-        >
-      </div>
-      <small
-        >{{ s.source }} {{ s.checked ? '· 查询于 ' + fmt(s.checked) : '· 以原票为准' }} ·
-        {{ s.status }}</small
-      >
+      <div v-else>{{ line.title === '抵达' ? '行程开始' : '行程截止' }} · 未指定地点</div>
     </section>
     <section v-if="plan.hotel_nights">
       <strong
@@ -71,14 +56,9 @@
       </div>
     </section>
     <p v-else>目的地一日游 · 无住宿</p>
-    <div v-if="data.back" class="route">
-      返程日 · 最晚于 {{ fmt(data.windows[data.windows.length - 1].本地截止) }} 完成本地活动及计划内市内路线
-    </div>
-    <div v-if="services.some((s) => !s.distance)">
-      核对班次与出票信息请前往
-      <a href="https://www.12306.cn/" target="_blank" rel="noopener">铁路 12306</a>
-      或承运航空公司官网。系统不代订票。
-    </div>
+    <p v-if="data.departure_place && data.deadline !== data.departure">
+      请在 {{ fmt(data.deadline) }} 前到达{{ data.departure_place.name }}，之后为进站或值机预留时间。
+    </p>
     <p v-for="note in data.notes" :key="note" class="warn">{{ note }}</p>
   </a-card>
   <a-card title="全程时间线" class="trip-card" :bordered="false">
@@ -86,6 +66,7 @@
       >北京时间 · 生成于 {{ fmt(data.generated) }} ·
       地点、路线及可用预报来自高德，预留时间请结合现场情况确认。</small
     >
+    <p v-if="!data.events.length">停留时间较短，留作自由活动。</p>
     <ol>
       <li v-for="(e, i) in data.events" :key="i">
         <time
@@ -117,9 +98,9 @@ import type { TripPlan, Location } from '@/types'
 const props = defineProps<{ plan: TripPlan }>()
 const data = computed(() => props.plan.journey!)
 const input = computed(() => props.plan.original_request!.journey!)
-const services = computed(() => [
-  data.value.out.service,
-  ...(data.value.back ? [data.value.back.service] : []),
+const endpoints = computed(() => [
+  { title: '抵达', time: data.value.arrival, place: data.value.arrival_place },
+  { title: '离开', time: data.value.departure, place: data.value.departure_place },
 ])
 const marker = (p: Location, name: string) =>
   'https://uri.amap.com/marker?position=' +
@@ -130,7 +111,6 @@ const marker = (p: Location, name: string) =>
   encodeURIComponent(name)
 const fmt = (s: string) => s.replace('T', ' ')
 const amount = (n: number | null) => (n == null ? '待核价' : '¥' + n)
-const duration = (n: number) => Math.floor(n / 60) + '小时' + (n % 60) + '分钟'
 </script>
 <style scoped>
 .trip-card {

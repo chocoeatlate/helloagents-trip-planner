@@ -96,7 +96,7 @@ def _catalog(plan: TripPlan, preference: str, center: Location | None):
     return selected
 
 
-def recommend_hotels(plan: TripPlan, request: TripRequest, agent, connections=None) -> list[Hotel]:
+def recommend_hotels(plan: TripPlan, request: TripRequest, agent, boundaries=None) -> list[Hotel]:
     try:
         center = city_center(plan.city)
     except ValueError:
@@ -111,8 +111,8 @@ def recommend_hotels(plan: TripPlan, request: TripRequest, agent, connections=No
         "酒店": [{"id": i, "名称": name, "类别": kind, "地址": address, "位置": note}
                for i, (_, name, kind, _, address, note, _, _) in enumerate(rows)],
     }
-    if connections:
-        prompt["抵离枢纽及时间"] = connections
+    if boundaries:
+        prompt["抵离地点及时间"] = boundaries
         prompt["住宿人数与间数"] = [request.journey.guests,request.journey.rooms]
     agent.clear_history()
     raw = agent.run(json.dumps(prompt, ensure_ascii=False), temperature=0.2,

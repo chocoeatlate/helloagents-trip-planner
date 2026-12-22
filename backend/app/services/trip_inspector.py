@@ -30,9 +30,9 @@ class ReviewError(ValueError):
 def half_days(request: TripRequest) -> set[int]:
     days = set(request.half_days)
     text = "。".join([request.free_text_input or "", *request.revisions])
-    if re.search(r"(首日|第一天|第1天|到达日)[^，。；,]{0,6}半天", text):
+    if re.search(r"(首日|第一天|第1天|到达日|抵达日)[^，。；,]{0,6}半天", text):
         days.add(1)
-    if re.search(r"(末日|最后一天|返程日)[^，。；,]{0,6}半天", text):
+    if re.search(r"(末日|最后一天|返程日|离开日)[^，。；,]{0,6}半天", text):
         days.add(request.travel_days)
     for index in re.findall(r"第(\d+)天[^，。；,]{0,6}半天", text):
         if 1 <= int(index) <= request.travel_days:
@@ -111,7 +111,7 @@ def verify_deliverable(plan: TripPlan) -> None:
                 raise ReviewError("缺少可定位的高德住宿记录")
         stops = [hotel, *day.attractions, hotel]
         if plan.journey:
-            # 跨城首末日以实际枢纽为端点，由 verify_timeline 核对出发和抵达的各段。
+            # 抵离日使用用户指定的起止地点，由 verify_timeline 核对出发和抵达的各段。
             stops = []
         if not plan.journey and len(day.legs) != len(stops) - 1:
             raise ReviewError(f"{day.date}没有完整的酒店往返路线")

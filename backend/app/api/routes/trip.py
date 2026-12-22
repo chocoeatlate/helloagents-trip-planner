@@ -9,14 +9,14 @@ from threading import Event, Lock
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from ...models.schemas import (
-    TripRequest,
+    DestinationRequest,
     TripPlan,
     TripPlanResponse,
     ReplanRequest,
 )
 from ...agents.trip_planner_agent import NoFeasiblePlan, get_trip_planner_agent
 from ...services.trip_inspector import ReviewError, TripInspector
-from ...services.intercity import JourneyError, options
+from ...models.journey import JourneyError
 
 router = APIRouter(prefix="/trip", tags=["旅行规划"])
 _planner_lock = Lock()
@@ -38,6 +38,10 @@ def _revision(body: ReplanRequest):
     request = original.model_copy(deep=True)
     if body.journey:
         request.journey = body.journey
+        try:
+            request.journey.bounds(request.start_date, request.end_date)
+        except JourneyError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
     request.revisions.append(body.changes.strip())
     if "budget_limit" in body.model_fields_set:
         request.budget_limit = body.budget_limit
@@ -55,7 +59,7 @@ def _generate(request, previous=None, progress=None):
     except CancelledError:
         raise
     except JourneyError as exc:
-        raise HTTPException(status_code=422,detail=str(exc)) from None
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     except (NoFeasiblePlan, ReviewError):
         raise HTTPException(status_code=422, detail=_NO_MATCH) from None
     except Exception as error:
@@ -63,17 +67,9 @@ def _generate(request, previous=None, progress=None):
         raise HTTPException(status_code=502, detail=_UNAVAILABLE) from None
 
 
-@router.post("/transport", summary="按旅行日期查询直达交通候选")
-def transport_options(request: TripRequest):
-    try:
-        return options(request)
-    except JourneyError as exc:
-        raise HTTPException(status_code=422,detail=str(exc)) from None
-
-
 # 普通接口保留给原有客户端，页面使用同一规划过程的进度流。
 @router.post("/plan", response_model=TripPlanResponse, summary="生成旅行计划")
-def plan_trip(request: TripRequest):
+def plan_trip(request: DestinationRequest):
     return _generate(request)
 
 
@@ -132,7 +128,7 @@ def _stream(request, previous=None):
 
 
 @router.post("/plan/stream", summary="生成行程并返回实际进度")
-def plan_stream(request: TripRequest):
+def plan_stream(request: DestinationRequest):
     return _stream(request)
 
 
@@ -146,13 +142,13 @@ def review_trip(plan: TripPlan):
     try:
         if plan.original_request and plan.original_request.journey:
             if not plan.journey:
-                raise JourneyError("跨城安排缺失，请重新规划。")
+                raise JourneyError("抵离安排缺失，请重新规划。")
             with _planner_lock:
                 reviewed = get_trip_planner_agent().review_journey(plan)
         else:
             reviewed = TripInspector().review(plan)
     except JourneyError as exc:
-        raise HTTPException(status_code=422,detail=str(exc)) from None
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     except ValueError:
         raise HTTPException(status_code=422, detail="暂时无法计算这条路线，请调整地点或时间。") from None
     reviewed.adjustments.clear()

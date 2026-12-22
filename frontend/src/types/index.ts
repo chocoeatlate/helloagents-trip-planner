@@ -177,59 +177,39 @@ export interface TripPlanResponse {
 }
 
 
-export type Direction = 'out' | 'back'
-export type Booking = {
-  mode: string, origin: string, destination: string, number: string, seat: string,
-  departure: string, arrival: string, fare?: number | null, booked: boolean, confirmed: boolean,
-  advance?: number | null, claim?: number | null
-}
 export interface JourneyInput {
-  origin: string
-  address: string
-  mode: string
-  priority: string
-  returning: boolean
-  allow_drive: boolean
+  arrival_time: string
+  departure_time: string
+  arrival_place: string
+  departure_place: string
   no_stay: boolean
-  parking: string
   people: number
   guests: number
   rooms: number
   extras: number
-  leave: string | null
-  latest: string | null
-  back_after: string | null
-  back_by: string | null
-  from_station: string
-  to_station: string
-  from_code: string
-  to_code: string
-  out_id: string
-  back_id: string
-  outbound: Booking | null
-  inbound: Booking | null
   stay: null | {
     name: string, start: string, end: string, nightly?: number | null, checkin: string | null, checkout: string | null,
     early_storage: boolean, late_storage: boolean, night_desk: boolean
   }
 }
-export interface Service {
-  id: string, mode: string, number?: string, origin: string, destination: string, departure: string, arrival: string,
-  fare: number | null, seat?: string, source: string, checked: string, status: string, minutes: number, distance?: number,
-  fuel?: number, toll?: number | null, rest?: number, mapped_from?: string, mapped_to?: string,
-  from_point?: Location, to_point?: Location
+export interface LocalPoint {
+  name: string
+  location: Location
+  poi_id: string
+  category: string
 }
-export type SearchResults = Partial<Record<Direction, {services: Service[], messages: string[], drive: boolean, checked: string}>>
-export type Connection = {service: Service, start: string, end: string, point: {name: string, location: Location}}
 export interface JourneyResult {
-  out: Connection
-  back: Connection | null
+  arrival: string
+  departure: string
+  arrival_place: LocalPoint | null
+  departure_place: LocalPoint | null
+  deadline: string
   notes: string[]
   windows: {本地开始:string,本地截止:string,允许景点:boolean}[]
   events: {start: string,end: string,title: string,basis: string,leg?: TravelLeg}[]
   generated: string
-  checkin_day: string
-  checkout_day: string
+  checkin_day: string | null
+  checkout_day: string | null
   costs: {
     subtotal: number, per_person: number, unknown: string[], status: string,
     lines: {label: string,group: number | null,each: number | null,basis: string}[]

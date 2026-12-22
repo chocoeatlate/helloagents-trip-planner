@@ -26,7 +26,7 @@
         <div class="form-section">
           <div class="section-header">
             <span class="section-icon">📍</span>
-            <span class="section-title">目的地与日期</span>
+            <span class="section-title">目的地与抵离日期</span>
           </div>
 
           <a-row :gutter="24">
@@ -48,9 +48,9 @@
               </a-form-item>
             </a-col>
             <a-col :span="6">
-              <a-form-item name="start_date" :rules="[{ required: true, message: '请选择开始日期' }]">
+              <a-form-item name="start_date" :rules="[{ required: true, message: '请选择抵达日期' }]">
                 <template #label>
-                  <span class="form-label">出发日期</span>
+                  <span class="form-label">抵达日期</span>
                 </template>
                 <a-date-picker
                   v-model:value="formData.start_date"
@@ -62,9 +62,9 @@
               </a-form-item>
             </a-col>
             <a-col :span="6">
-              <a-form-item name="end_date" :rules="[{ required: true, message: '请选择结束日期' }]">
+              <a-form-item name="end_date" :rules="[{ required: true, message: '请选择离开日期' }]">
                 <template #label>
-                  <span class="form-label">结束日期</span>
+                  <span class="form-label">离开日期</span>
                 </template>
                 <a-date-picker
                   v-model:value="formData.end_date"
@@ -91,12 +91,10 @@
 
         <div class="form-section">
           <div class="section-header">
-            <span class="section-icon">🚄</span>
-            <span class="section-title">跨城出行</span>
-            <a-switch v-model:checked="across" aria-label="启用跨城出行" />
+            <span class="section-icon">🕒</span>
+            <span class="section-title">抵离时间与住宿</span>
           </div>
-          <JourneyFields v-if="across" v-model="journey" :form="asForm" />
-          <div v-else class="form-hint">仅规划目的地行程。开启后可从出发地开始，安排车票、机票、自驾和返程。</div>
+          <JourneyFields v-model="journey" :form="asForm" />
         </div>
 
         <div class="form-section">
@@ -106,7 +104,7 @@
           </div>
           <a-row :gutter="24">
             <a-col :xs="24" :sm="12">
-              <a-form-item name="budget_limit" label="全程人均预算上限（元）">
+              <a-form-item name="budget_limit" label="目的地人均预算上限（元）">
                 <a-input-number
                   v-model:value="formData.budget_limit"
                   :min="1" :max="10000000" :precision="0"
@@ -114,25 +112,23 @@
                   placeholder="例如 2000，留空不限"
                 />
                 <div class="form-hint">
-                  {{ formData.travel_days }} 天 <template v-if="!across">{{ Math.max(1, formData.travel_days - 1) }} 晚</template>
+                  {{ formData.travel_days }} 天
                   <template v-if="formData.budget_limit"> · 日均约 ¥{{ Math.floor(formData.budget_limit / formData.travel_days) }}</template>
                 </div>
               </a-form-item>
             </a-col>
             <a-col :xs="24" :sm="12">
               <a-form-item name="half_days" label="仅能游玩半天的日期">
-                <a-select v-model:value="formData.half_days" size="large" mode="multiple" allow-clear placeholder="默认每天都可玩全天">
+                <a-select v-model:value="formData.half_days" size="large" mode="multiple" allow-clear placeholder="按实际抵离时间安排">
                   <a-select-option v-for="n in formData.travel_days" :key="n" :value="n">
                     第 {{ n }} 天 {{ formData.start_date?.add(n - 1, 'day').format('MM/DD') }}
                   </a-select-option>
                 </a-select>
-                <div v-if="!across" class="form-hint">全天安排三餐，半天仅安排一餐</div>
+                <div class="form-hint">完整日安排三餐，半天安排一餐，抵离日按可用时间调整</div>
               </a-form-item>
             </a-col>
           </a-row>
-          <div v-if="!across" class="form-hint">全程住同一家酒店，每天从酒店出发并返回。一日游预留一晚房费，多日游按天数减一晚计费。</div>
-          <div v-if="across" class="form-hint">按全程人均预算规划，含所选跨城交通和接驳。按实际抵离时间安排用餐和游览，票价等未知费用单独列出。</div>
-          <div v-else class="form-hint">预算含门票、住宿、餐饮和市内交通，不含往返目的地的大交通。</div>
+          <div class="form-hint">预算含目的地内住宿、餐饮、门票、市内交通、接驳和其他预留，不含往返目的地的大交通费用。</div>
         </div>
 
         <!-- 第二步:偏好设置 -->
@@ -165,7 +161,7 @@
                 <template #label>
                   <span class="form-label">住宿偏好</span>
                 </template>
-                <a-select v-model:value="formData.accommodation" size="large" class="custom-select">
+                <a-select :disabled="journey.no_stay || !!journey.stay" v-model:value="formData.accommodation" size="large" class="custom-select">
                   <a-select-option value="经济型酒店">💰 经济型酒店</a-select-option>
                   <a-select-option value="舒适型酒店">🏨 舒适型酒店</a-select-option>
                   <a-select-option value="豪华酒店">⭐ 豪华酒店</a-select-option>
@@ -256,7 +252,7 @@
 
 <script setup lang="ts">
 import JourneyFields from './JourneyFields.vue'
-import { newJourney, cleanJourney } from '@/journey'
+import { newJourney, cleanJourney, validateStay } from '@/journey'
 import { ref, reactive, computed, watch, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
@@ -288,7 +284,6 @@ const formData = reactive<TripFormState>({
   free_text_input: ''
 })
 
-const across = ref(false)
 const journey = ref(newJourney())
 const planError = ref('')
 const asForm = computed<TripFormData>(() => ({
@@ -308,7 +303,7 @@ watch([() => formData.start_date, () => formData.end_date], ([start, end]) => {
       message.warning('旅行天数不能超过30天')
       formData.end_date = null
     } else {
-      message.warning('结束日期不能早于开始日期')
+      message.warning('离开日期不能早于抵达日期')
       formData.end_date = null
     }
   }
@@ -324,6 +319,8 @@ const handleSubmit = async () => {
     return
   }
 
+  planError.value = validateStay(journey.value, asForm.value.start_date, asForm.value.end_date)
+  if (planError.value) return
   const controller = new AbortController()
   active = controller
   loading.value = true
@@ -333,7 +330,7 @@ const handleSubmit = async () => {
   try {
     planError.value = ''
     const requestData: TripFormData = {
-      journey: across.value ? cleanJourney(journey.value) : undefined,
+      journey: cleanJourney(journey.value),
       city: formData.city,
       start_date: formData.start_date.format('YYYY-MM-DD'),
       end_date: formData.end_date.format('YYYY-MM-DD'),
