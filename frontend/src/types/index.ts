@@ -105,7 +105,8 @@ export interface TravelLeg {
   mode: string
   distance_m: number
   minutes: number
-  cost: number
+  cost: number | null
+  vehicles?: number
   cost_basis: string
 }
 
@@ -156,7 +157,22 @@ export interface TripPlan {
 
 export type Pace = '轻松' | '适中' | '充实'
 
-export interface TripFormData {
+export interface CustomPreferences {
+  travelers: string
+  transportation: string
+  accommodation: string
+  preferences: string
+  charter_daily: number | null
+}
+export interface Preferences {
+  travelers: string[]
+  transportation: string
+  accommodation: string
+  preferences: string[]
+  custom: CustomPreferences
+}
+
+export interface TripFormData extends Preferences {
   pace?: Pace
   journey?: JourneyInput | null
   city: string
@@ -164,11 +180,7 @@ export interface TripFormData {
   end_date: string
   travel_days: number
   budget_limit?: number | null
-  travelers: string[]
   revisions?: string[]
-  transportation: string
-  accommodation: string
-  preferences: string[]
   free_text_input: string
 }
 
@@ -188,10 +200,6 @@ export interface JourneyInput {
   people: number
   guests: number
   rooms: number
-  stay: null | {
-    name: string, start: string, end: string, booked?: boolean, nightly?: number | null, checkin: string | null, checkout: string | null,
-    early_storage: boolean, late_storage: boolean, night_desk: boolean
-  }
 }
 export interface LocalPoint {
   name: string

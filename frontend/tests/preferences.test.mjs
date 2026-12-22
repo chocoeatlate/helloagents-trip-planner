@@ -1,0 +1,45 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  checkPreferences,
+  preparePreferences,
+  preferences,
+  legPrice,
+  routeCost,
+  cleanJourney,
+} from '../src/journey.ts'
+
+test('preserves custom preferences, clears hidden fields, and leaves original untouched', () => {
+  const previous = preferences()
+  previous.transportation = '其他'
+  previous.accommodation = '其他'
+  assert.match(checkPreferences(previous, false), /交通/)
+  previous.custom.transportation = '网约车'
+  assert.match(checkPreferences(previous, false), /住宿/)
+  previous.custom.accommodation = '地铁附近'
+  previous.custom.travelers = '摄影团'
+  previous.custom.preferences = '园林'
+  assert.equal(checkPreferences(previous, false), '')
+  const draft = preferences(previous)
+  draft.transportation = '包车'
+  draft.custom.charter_daily = 450
+  draft.custom.travelers = '同学'
+  const result = preparePreferences(draft, true)
+  assert.equal(result.custom.accommodation, '')
+  assert.equal(result.custom.transportation, '')
+  assert.equal(result.custom.charter_daily, 450)
+  assert.equal(previous.custom.travelers, '摄影团')
+  assert.equal(previous.custom.accommodation, '地铁附近')
+  assert.equal(previous.custom.transportation, '网约车')
+  draft.transportation = '步行'
+  assert.equal(preparePreferences(draft, false).custom.charter_daily, null)
+  assert.equal('stay' in cleanJourney({ stay: { name: '旧记录' } }), false)
+})
+
+test('shared car costs are not multiplied by passengers and daily or missing fares are labeled', () => {
+  assert.equal(routeCost([{ mode: '打车', cost: 25, vehicles: 2 }], 5), '全团路段合计 ¥50')
+  assert.equal(routeCost([{ mode: '骑行', cost: 1.5 }], 5), '全团路段合计 ¥7.5')
+  assert.equal(legPrice({ mode: '打车', cost: null }), '待核价')
+  assert.equal(routeCost([{ mode: '打车', cost: null }], 2), '路费待核价')
+  assert.match(routeCost([{ mode: '包车', cost: null }], 4), /按日/)
+})

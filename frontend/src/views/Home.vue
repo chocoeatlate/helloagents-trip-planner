@@ -130,52 +130,7 @@
             </a-radio-group>
             <div class="form-hint">{{ formData.pace === '轻松' ? '少走几处，多留休息和自由时间。' : formData.pace === '充实' ? '时间允许时多安排顺路的景点。' : '兼顾游览、用餐与休息。' }}</div>
           </a-form-item>
-          <PartyFields v-model="journey" v-model:travelers="formData.travelers" />
-          <a-row :gutter="24">
-            <a-col :xs="24" :sm="8">
-              <a-form-item name="transportation">
-                <template #label>
-                  <span class="form-label">市内交通方式</span>
-                </template>
-                <a-select v-model:value="formData.transportation" size="large" class="custom-select">
-                  <a-select-option value="公共交通">🚇 公共交通</a-select-option>
-                  <a-select-option value="自驾">🚗 自驾</a-select-option>
-                  <a-select-option value="步行">🚶 步行</a-select-option>
-                  <a-select-option value="混合">🔀 混合</a-select-option>
-                </a-select>
-              </a-form-item>
-            </a-col>
-            <a-col :xs="24" :sm="8">
-              <a-form-item name="accommodation">
-                <template #label>
-                  <span class="form-label">住宿偏好</span>
-                </template>
-                <a-select :disabled="journey.no_stay || !!journey.stay" v-model:value="formData.accommodation" size="large" class="custom-select">
-                  <a-select-option value="经济型酒店">💰 经济型酒店</a-select-option>
-                  <a-select-option value="舒适型酒店">🏨 舒适型酒店</a-select-option>
-                  <a-select-option value="豪华酒店">⭐ 豪华酒店</a-select-option>
-                  <a-select-option value="民宿">🏡 民宿</a-select-option>
-                </a-select>
-              </a-form-item>
-            </a-col>
-            <a-col :xs="24" :sm="8">
-              <a-form-item name="preferences">
-                <template #label>
-                  <span class="form-label">旅行偏好</span>
-                </template>
-                <div class="preference-tags">
-                  <a-checkbox-group v-model:value="formData.preferences" class="custom-checkbox-group">
-                    <a-checkbox value="历史文化" class="preference-tag">🏛️ 历史文化</a-checkbox>
-                    <a-checkbox value="自然风光" class="preference-tag">🏞️ 自然风光</a-checkbox>
-                    <a-checkbox value="美食" class="preference-tag">🍜 美食</a-checkbox>
-                    <a-checkbox value="购物" class="preference-tag">🛍️ 购物</a-checkbox>
-                    <a-checkbox value="艺术" class="preference-tag">🎨 艺术</a-checkbox>
-                    <a-checkbox value="休闲" class="preference-tag">☕ 休闲</a-checkbox>
-                  </a-checkbox-group>
-                </div>
-              </a-form-item>
-            </a-col>
-          </a-row>
+          <PreferenceFields v-model="journey" :settings="formData" />
         </div>
 
         <!-- 第三步:额外要求 -->
@@ -248,8 +203,8 @@
 import RecentTrips from './RecentTrips.vue'
 import { saveTrip } from '@/history'
 import JourneyFields from './JourneyFields.vue'
-import PartyFields from './PartyFields.vue'
-import { newJourney, cleanJourney, validateStay } from '@/journey'
+import PreferenceFields from './PreferenceFields.vue'
+import { newJourney, cleanJourney, validateStay, preferences, preparePreferences, checkPreferences } from '@/journey'
 import { ref, reactive, computed, watch, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
@@ -274,10 +229,7 @@ const formData = reactive<TripFormState>({
   travel_days: 1,
   budget_limit: null,
   pace: '适中',
-  transportation: '公共交通',
-  accommodation: '经济型酒店',
-  travelers: [],
-  preferences: [],
+  ...preferences(),
   free_text_input: ''
 })
 
@@ -319,7 +271,7 @@ const handleSubmit = async () => {
     return
   }
 
-  planError.value = validateStay(journey.value, asForm.value.start_date, asForm.value.end_date)
+  planError.value = validateStay(journey.value, asForm.value.start_date, asForm.value.end_date) || checkPreferences(formData,journey.value.no_stay)
   if (planError.value) return
   const controller = new AbortController()
   const submitted = snapshot()
@@ -338,10 +290,7 @@ const handleSubmit = async () => {
       end_date: formData.end_date.format('YYYY-MM-DD'),
       travel_days: formData.travel_days,
       budget_limit: formData.budget_limit,
-      transportation: formData.transportation,
-      accommodation: formData.accommodation,
-      travelers: formData.travelers,
-      preferences: formData.preferences,
+      ...preparePreferences(formData,journey.value.no_stay),
       free_text_input: formData.free_text_input
     }
 
@@ -547,22 +496,6 @@ const handleSubmit = async () => {
   box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
 }
 
-/* 自定义选择框 */
-.custom-select :deep(.ant-select-selector) {
-  border-radius: 12px !important;
-  border: 2px solid #e8e8e8 !important;
-  transition: all 0.3s ease;
-}
-
-.custom-select:hover :deep(.ant-select-selector) {
-  border-color: #667eea !important;
-}
-
-.custom-select :deep(.ant-select-focused .ant-select-selector) {
-  border-color: #667eea !important;
-  box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1) !important;
-}
-
 /* 天数显示 - 紧凑版 */
 .days-display-compact {
   display: flex;
@@ -585,42 +518,7 @@ const handleSubmit = async () => {
   font-size: 14px;
 }
 
-/* 偏好标签 */
-.preference-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.custom-checkbox-group {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  width: 100%;
-}
-
-.preference-tag :deep(.ant-checkbox-wrapper) {
-  margin: 0 !important;
-  padding: 8px 16px;
-  border: 2px solid #e8e8e8;
-  border-radius: 20px;
-  transition: all 0.3s ease;
-  background: white;
-  font-size: 14px;
-}
-
-.preference-tag :deep(.ant-checkbox-wrapper:hover) {
-  border-color: #667eea;
-  background: #f5f7ff;
-}
-
-.preference-tag :deep(.ant-checkbox-wrapper-checked) {
-  border-color: #667eea;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  color: white;
-}
-
-/* 自定义文本域 */
+/* 补充要求 */
 .custom-textarea :deep(.ant-input) {
   border-radius: 12px;
   border: 2px solid #e8e8e8;

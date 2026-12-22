@@ -52,11 +52,13 @@ def _catalog(plan: TripPlan, preference: str, center: Location | None):
             score, note = proximity(point, plan.days, center)
             req = plan.original_request
             if req:
-                if ("有老人" in req.travelers or "亲子" in req.travelers) and re.search("青旅|青年旅舍|床位|胶囊", name):
+                if (req._profile.gentle or "有老人" in req.travelers or "亲子" in req.travelers) and re.search("青旅|青年旅舍|床位|胶囊", name):
                     continue
                 if any(re.search(GROUPS[group][1], name) for group in req.travelers):
                     score += 0.09
-                if "有老人" in req.travelers or "亲子" in req.travelers:
+                if any(t in name+kind for t in req._profile.hotels):
+                    score+=0.27
+                if req._profile.gentle or "有老人" in req.travelers or "亲子" in req.travelers:
                     first_last = [meters(point, a.location) for d in plan.days for a in (d.attractions[0], d.attractions[-1])]
                     score += 0.20 / (1 + max(first_last)/1800)
             info = row.get("biz_ext")
@@ -71,7 +73,10 @@ def _catalog(plan: TripPlan, preference: str, center: Location | None):
             failed = True
             continue
     # 补足指定档次和低价备选，偏远景点周围可能无法取得酒店。
-    for keyword in dict.fromkeys([preference, "经济型酒店", "青年旅舍"]):
+    tags = plan.original_request._profile.hotels if plan.original_request else []
+    if preference=="其他":
+        preference = tags[0] if tags else "酒店"
+    for keyword in dict.fromkeys([*tags[:2], preference, "经济型酒店", "青年旅舍"]):
         try:
             collect(nearby_places(plan.city, middle, "100000", 7000, keyword))
         except ValueError:
@@ -112,6 +117,8 @@ def recommend_hotels(plan: TripPlan, request: TripRequest, agent, boundaries=Non
         raise ValueError("景点周边和市区都未找到可定位的住宿，请调整住宿偏好或稍后重试")
     prompt = {
         "城市": plan.city, "日期": [plan.start_date, plan.end_date], "偏好": request.accommodation,
+        "其他同行及偏好":request.custom.model_dump(),"优先特征":request._profile.model_dump(),
+        "人均预算上限":request.budget_limit,"市内交通":request.local_mode,
         "同行": request.travelers, "补充": request.free_text_input, "追加": request.revisions,
         "每日顺序": [[a.name for a in d.attractions] for d in plan.days],
         "酒店": [{"id": i, "名称": name, "类别": kind, "地址": address, "位置": note}
@@ -132,7 +139,7 @@ def recommend_hotels(plan: TripPlan, request: TripRequest, agent, boundaries=Non
         price, kind = offer.get("price"), offer.get("type")
         if type(price) is not int or price <= 0 or kind not in ("经济型酒店", "舒适型酒店", "豪华酒店", "民宿", "青年旅舍"):
             continue
-        if kind == "青年旅舍" and set(request.travelers).intersection({"有老人", "亲子"}):
+        if kind == "青年旅舍" and (request._profile.gentle or set(request.travelers).intersection({"有老人", "亲子"})):
             continue
         hotel = Hotel(name=name, type=kind, estimated_cost=price, location=point,
                       poi_id=uid, poi_type=poi_type,

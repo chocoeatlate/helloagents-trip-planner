@@ -7,8 +7,13 @@ from functools import lru_cache
 
 from ..models.journey import JourneyError, ServiceUnavailable
 from ..models.schemas import Hotel, Location
-from .amap_service import MapUnavailable, parse_amap_location, same_city, search_amap_places
-from .trip_routes import travel_leg
+from .amap_service import (
+    MapUnavailable,
+    parse_amap_location,
+    same_city,
+    search_amap_places,
+)
+from .trip_routes import for_party, travel_leg, units
 
 
 def now():
@@ -107,11 +112,15 @@ def locate(city, name, purpose):
     return next(iter(matches.values()))
 
 
-def transfer(city, left, right, time, mode, backwards=False):
+def transfer(city, left, right, time, mode, backwards=False, people=1, taxi_wait=8):
     # 逆推时再按实际出发点查公交，保留早到的安全余量。
     def query(at):
         try:
-            return travel_leg(city, left, right, mode, at.date().isoformat(), at.strftime("%H:%M"))
+            return for_party(
+                travel_leg(city, left, right, mode, at.date().isoformat(), at.strftime("%H:%M")),
+                people,
+                taxi_wait,
+            )
         except MapUnavailable:
             raise ServiceUnavailable("高德接驳查询暂时不可用，请稍后重试。") from None
         except ValueError:
@@ -212,21 +221,38 @@ class LocalAccess:
         burden = 0
         direct = bool(self.exit and not hotel)
         if hotel and self.entry and self.entry.poi_id != hotel.poi_id:
-            _, start, leg, route = transfer(req.city, self.entry, hotel, start, req.transportation)
+            _, start, leg, route = transfer(
+                req.city,
+                self.entry,
+                hotel,
+                start,
+                req.local_mode,
+                people=j.people,
+                taxi_wait=req._profile.taxi_wait,
+            )
             before.append(route)
-            cost += leg.cost * (1 if leg.mode == "自驾" else j.people)
+            if leg.cost is not None:
+                cost += leg.cost * units(leg.mode, j.people)
             burden += leg.minutes
         if hotel and self.exit:
             # 退房后不寄存且有游览时间时，可以从末站去离开点，不预扣酒店接驳。
-            direct = not (j.stay and j.stay.late_storage) and end.hour >= 12
+            direct = end.hour >= 12
             if not direct and self.exit.poi_id != hotel.poi_id:
                 end, arrive, leg, route = transfer(
-                    req.city, hotel, self.exit, end, req.transportation, True
+                    req.city,
+                    hotel,
+                    self.exit,
+                    end,
+                    req.local_mode,
+                    True,
+                    people=j.people,
+                    taxi_wait=req._profile.taxi_wait,
                 )
                 if arrive < self.deadline:
                     after.insert(0, event(arrive, self.deadline, "接驳余量", "规划估算"))
                 after.insert(0, route)
-                cost += leg.cost * (1 if leg.mode == "自驾" else j.people)
+                if leg.cost is not None:
+                    cost += leg.cost * units(leg.mode, j.people)
                 burden += leg.minutes
         if start >= end:
             raise JourneyError("市内接驳已占满停留时间，请调整地点、交通方式或抵离时刻。")
@@ -235,16 +261,11 @@ class LocalAccess:
         access_cost = cost
         if hotel:
             if start.hour >= 22 or start.hour < 6:
-                if not (j.stay and j.stay.night_desk):
-                    raise JourneyError(
-                        "夜间到店需确认酒店接待。请指定酒店并确认夜间接待，或提前抵达。凌晨入住需预订前一晚。"
-                    )
-                if start.hour < 6:
-                    if not j.stay.booked:
-                        raise JourneyError("凌晨入住需预订前一晚并确认夜间接待，请核对预订或调整抵达时间。")
-                    first -= timedelta(days=1)
-            if j.stay and (j.stay.start != first or j.stay.end != last):
-                raise JourneyError("指定住宿日期与到店或离店日期冲突，请核对入住、退房日期及凌晨接待。")
+                raise JourneyError(
+                    "预计到店时间为"
+                    + start.strftime("%H:%M")
+                    + "，暂时无法核实推荐酒店的夜间接待，请改为 06:00 至 22:00 前到店，或从次日开始规划。"
+                )
             nights = (last - first).days
             if nights < 1:
                 raise JourneyError("没有可用的住宿晚数，请核对抵离时间及住宿条件。")
@@ -253,9 +274,11 @@ class LocalAccess:
         if req.budget_limit and round(cost, 2) > req.budget_limit * j.people:
             breakdown = f"已知接驳约 ¥{access_cost:g}" if access_cost else ""
             if hotel and hotel.estimated_cost is not None:
-                breakdown = f"住宿 {j.rooms} 间 × {nights} 晚约 ¥{cost - access_cost:g}" + (f"，{breakdown}" if breakdown else "")
+                breakdown = f"住宿 {j.rooms} 间 × {nights} 晚约 ¥{cost - access_cost:g}" + (
+                    f"，{breakdown}" if breakdown else ""
+                )
             raise JourneyError(
-                f"{breakdown}，人均约 ¥{cost/j.people:.2f}，已超过人均预算 ¥{req.budget_limit}。"
+                f"{breakdown}，人均约 ¥{cost / j.people:.2f}，已超过人均预算 ¥{req.budget_limit}。"
                 "请调整住宿、交通方式或预算后再规划。"
             )
         return Choice(

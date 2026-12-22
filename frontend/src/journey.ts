@@ -1,4 +1,4 @@
-import type { JourneyInput } from '@/types'
+import type { JourneyInput, Preferences, TravelLeg } from '@/types'
 
 export function newJourney(): JourneyInput {
   return {
@@ -10,7 +10,6 @@ export function newJourney(): JourneyInput {
     people: 1,
     guests: 1,
     rooms: 1,
-    stay: null,
   }
 }
 
@@ -20,10 +19,6 @@ export function cleanJourney(value: JourneyInput) {
   for (const key of Object.keys(j) as (keyof JourneyInput)[]) {
     if (key in value) Object.assign(j, { [key]: value[key] })
   }
-  if (j.stay) {
-    j.stay = { ...j.stay, checkin: j.stay.checkin || null, checkout: j.stay.checkout || null }
-  }
-  if (j.no_stay) j.stay = null
   return j
 }
 
@@ -36,7 +31,69 @@ export function validateStay(value: JourneyInput, start: string, end: string) {
   if (!value.arrival_time || !value.departure_time) return '请填写抵达时间和离开时间。'
   if (start === end) {
     if (value.departure_time <= value.arrival_time) return '离开时间必须晚于抵达时间。'
-    if (!value.no_stay && !value.stay) return '同日游请勾选无需住宿，凌晨到店请填写已确认的前一晚住宿。'
+    if (!value.no_stay) return '同日游无需住宿。'
   } else if (value.no_stay) return '无需住宿仅适用于同日抵达并离开。'
   return ''
+}
+
+export function preferences(input?: Partial<Preferences>): Preferences {
+  return {
+    travelers: [...(input?.travelers ?? [])],
+    transportation: input?.transportation || '公共交通',
+    accommodation: input?.accommodation || '经济型酒店',
+    preferences: [...(input?.preferences ?? [])],
+    custom: {
+      travelers: '',
+      transportation: '',
+      accommodation: '',
+      preferences: '',
+      charter_daily: null,
+      ...input?.custom,
+    },
+  }
+}
+
+export function charter(input: Preferences) {
+  return (
+    input.transportation === '包车' ||
+    (input.transportation === '其他' && /包车|包一辆|带司机租车/.test(input.custom.transportation))
+  )
+}
+
+export function preparePreferences(input: Preferences, noStay: boolean) {
+  const p = preferences(input)
+  if (p.transportation !== '其他') p.custom.transportation = ''
+  if (p.accommodation !== '其他' || noStay) p.custom.accommodation = ''
+  if (noStay) p.accommodation = '无需住宿'
+  if (!charter(p)) p.custom.charter_daily = null
+  return p
+}
+
+export function checkPreferences(p: Preferences, noStay: boolean) {
+  if (p.transportation === '其他' && !p.custom.transportation.trim()) return '请填写其他市内交通方式。'
+  if (!noStay && p.accommodation === '其他' && !p.custom.accommodation.trim()) return '请填写其他住宿偏好。'
+  if (charter(p) && p.custom.charter_daily != null && p.custom.charter_daily <= 0)
+    return '请填写正数包车报价，未知时留空。'
+  return ''
+}
+
+export function legPrice(leg: TravelLeg) {
+  if (leg.mode === '包车') return '按日计费'
+  if (leg.cost == null) return '待核价'
+  return '¥' + leg.cost + (['打车', '自驾'].includes(leg.mode) ? '/车' : '/人')
+}
+
+export function routeCost(legs: TravelLeg[], people: number) {
+  if (legs.some((l) => l.mode === '包车')) return '包车按日计入费用明细'
+  const known = legs.filter((l) => l.cost != null)
+  if (!known.length && legs.length) return '路费待核价'
+  const amount = known.reduce(
+    (s, l) => s + (l.cost ?? 0) * (['自驾', '打车'].includes(l.mode) ? (l.vehicles ?? 1) : people),
+    0,
+  )
+  return (
+    (known.length === legs.length ? '全团路段合计' : '已核算路费（另有待核价）') +
+    ' ¥' +
+    Number(amount.toFixed(2))
+  )
 }

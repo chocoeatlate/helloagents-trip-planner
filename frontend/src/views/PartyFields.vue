@@ -2,6 +2,14 @@
   <div class="party">
     <div class="party-title">同行类型（可多选）</div>
     <a-checkbox-group :value="travelers" :options="types" @change="choose" />
+    <a-input
+      class="other"
+      v-model:value="other"
+      aria-label="其他同行类型"
+      :maxlength="160"
+      allow-clear
+      placeholder="其他同行类型（选填），例如摄影团、行动不便的长辈"
+    />
     <div class="counts">
       <label
         >同行人数（含自己）<a-input-number
@@ -29,6 +37,7 @@ import type { JourneyInput } from '@/types'
 
 const j = defineModel<JourneyInput>({ required: true })
 const travelers = defineModel<string[]>('travelers', { required: true })
+const other = defineModel<string>('other', { required: true })
 const solo = '独自出行'
 const types = [solo, '朋友', '情侣', '家庭', '亲子', '有老人', '同事', '团队']
 const needsGroup = (t: string) => t !== solo && t !== '有老人'
@@ -63,7 +72,7 @@ watch(
   () => j.value.guests,
   (guests, old) => {
     if (j.value.no_stay || !guests) return
-    if (!j.value.stay && j.value.rooms === Math.ceil(old / 2)) {
+    if (j.value.rooms === Math.ceil(old / 2)) {
       j.value.rooms = Math.ceil(guests / 2)
     } else if (j.value.rooms > guests) {
       j.value.rooms = guests
@@ -73,6 +82,9 @@ watch(
 </script>
 
 <style scoped>
+.other {
+  margin-top: 12px;
+}
 .party {
   margin-bottom: 22px;
 }

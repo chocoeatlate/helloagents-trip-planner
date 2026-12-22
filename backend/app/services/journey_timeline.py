@@ -23,7 +23,7 @@ from .timetable import (
 )
 from .travel_needs import matches_required
 from .trip_inspector import ReviewError, half_days
-from .trip_routes import meters
+from .trip_routes import for_party, meters
 
 MEALS = {"breakfast": ("早餐", 30, 15), "lunch": ("午餐", 60, 35), "dinner": ("晚餐", 60, 50)}
 
@@ -73,9 +73,8 @@ class Window:
 
 def build_windows(req, choice):
     j, hotel = req.journey, choice.hotel
-    stay = j.stay
-    checkin = moment(choice.checkin_day, (stay and stay.checkin) or "14:00")
-    checkout = moment(choice.last, (stay and stay.checkout) or "12:00")
+    checkin = moment(choice.checkin_day, "14:00")
+    checkout = moment(choice.last, "12:00")
     first = choice.start.date().isoformat()
     departure = moment(req.end_date, j.departure_time)
     cutoff = sightseeing_deadline(departure, choice.exit)
@@ -98,46 +97,20 @@ def build_windows(req, choice):
         if date == first:
             start = choice.start
             if hotel:
-                if start < checkin and stay and stay.early_storage:
+                if start < checkin:
                     before.append(
-                        event(start, plus(start, 20), "酒店寄存行李", "用户确认可寄存 · 办理时间预留")
+                        event(start, checkin, "在酒店等候入住 · 行李随身", "暂按14点，须向酒店确认")
                     )
-                    start = plus(start, 20)
-                    if checkin > end:
-                        raise JourneyError("酒店入住时间太晚，请更换酒店或确认夜间接待。")
-                    after.append(
-                        event(end, plus(end, 25), "回酒店办理入住", "用户确认寄存 · 预留办理时间")
+                    start = checkin
+                before.append(
+                    event(
+                        start,
+                        plus(start, 30),
+                        "到店办理入住及安顿行李",
+                        "规划预留 · 入住条件以酒店确认为准",
                     )
-                else:
-                    if start < checkin:
-                        before.append(
-                            event(
-                                start,
-                                checkin,
-                                "在酒店等候入住 · 行李随身",
-                                "用户提供入住时间"
-                                if stay and stay.checkin
-                                else "暂按14点，须向酒店确认",
-                            )
-                        )
-                        start = checkin
-                    before.append(
-                        event(
-                            start,
-                            plus(start, 30),
-                            "到店办理入住及安顿行李",
-                            "规划预留 · 入住条件以酒店确认为准",
-                        )
-                    )
-                    start = plus(start, 30)
-                if choice.start.hour < 6:
-                    # 凌晨到店后优先休息。当日早离时退房和接驳优先于默认休息时长。
-                    rest_end = plus(choice.start, 480)
-                    if first == choice.last:
-                        rest_end = min(rest_end, plus(min(checkout, choice.end), -25))
-                    if start < rest_end:
-                        before.append(event(start, rest_end, "抵达后休息", "规划预留"))
-                        start = rest_end
+                )
+                start = plus(start, 30)
             else:
                 origin = choice.entry
                 finish = None
@@ -146,31 +119,20 @@ def build_windows(req, choice):
         if date == choice.last:
             limit = choice.end
             if hotel:
-                # 有寄存时回店领行李。无寄存时退房后随身携带，末站可直达离开地点。
+                # 推荐酒店未确认寄存，退房后携带行李。
                 target = plus(midnight, earliest) if earliest is not None else moment(date, "09:00")
                 if date == first:
                     target = max(target, plus(start, 25))
                 leave = min(checkout, limit, target)
                 if plus(leave, -25) < choice.start:
                     raise JourneyError("入住后没有足够的退房时间，请推迟离开。")
-                keep = bool(stay and stay.late_storage and limit > plus(leave, 120))
                 before.append(
                     event(
-                        plus(leave, -25),
-                        leave,
-                        "退房并寄存行李" if keep else "退房，行李随身携带",
-                        "用户确认可寄存" if keep else "预留25分钟 · 退房截止以酒店为准",
+                        plus(leave, -25), leave, "退房，行李随身携带", "预留25分钟 · 退房截止以酒店为准"
                     )
                 )
-                if date == first and plus(leave, -25) < start:
-                    raise JourneyError("入住休息和退房时间冲突，请推迟离开时间。")
                 start = min(limit, max(leave, moment(date, "08:00")))
-                if keep:
-                    end = min(end, plus(limit, -20))
-                    after.append(
-                        event(end, plus(end, 20), "回酒店领取行李", "用户确认可寄存 · 预留20分钟")
-                    )
-                elif not choice.direct:
+                if not choice.direct:
                     finish = hotel if choice.exit else None
             if choice.direct:
                 finish, direct = choice.exit, True
@@ -280,6 +242,8 @@ def orders(inspector, day, required, editing, req, rules, window):
                         )
                     delay += start - t
                     t = start + item.visit_duration
+                if req._profile.gentle and req.local_mode in ("步行", "混合", "公共交通"):
+                    return delay + travel / 65, travel
                 return delay, travel
 
             yield from sorted(inspector._orders(group), key=estimate)[:8]
@@ -299,10 +263,11 @@ def place_day(req, day, window, order, inspector, rules):
         if not previous or previous.poi_id == stop.poi_id:
             previous = stop
             return
-        mode = req.transportation
+        mode = req.local_mode
         leg = inspector._leg(req.city, previous, stop, mode, day.date, current.strftime("%H:%M"))
         if not leg:
             raise ReviewError(f"查不到{previous.name}到{stop.name}的可用路线")
+        leg = for_party(leg, req.journey.people, req._profile.taxi_wait)
         legs.append(leg)
         end = plus(current, leg.minutes)
         events.append(
@@ -497,6 +462,14 @@ def schedule_local(req, plan, windows, inspector, editing):
     for i, (day, w) in enumerate(zip(plan.days, windows)):
         weather = next((v for v in plan.weather_info if v.date == day.date), None)
         severity = weather_level(weather)
+        if (
+            req.local_mode in ("骑行", "自带自行车")
+            and severity == 2
+            and (day.attractions or w.before or w.after)
+        ):
+            raise ReviewError(
+                f"{day.date} 预报为{weather.day_weather}，不适合骑行，请改用公共交通或打车。"
+            )
         day.night_indoor = bool(
             weather
             and weather_level(
@@ -519,6 +492,10 @@ def schedule_local(req, plan, windows, inspector, editing):
             f"第{i + 1}天可用于游览和交通的时间约 {w.available} 分钟，"
             f"当前景点共需 {sum(a.visit_duration for a in day.attractions)} 分钟。请调换日期或减少可选景点。"
         )
+        if not editing and req._profile.sights:
+            day.attractions.sort(
+                key=lambda a: not any(t in a.official_name + a.poi_type for t in req._profile.sights)
+            )
         for order in orders(inspector, day, required, editing, req, plan.constraints, w):
             if sum(a.visit_duration for a in order) > w.available:
                 continue
@@ -550,13 +527,7 @@ def schedule_local(req, plan, windows, inspector, editing):
                         f"{day.date} 按{req.pace}节奏、天气和可用时间精简了可选景点。"
                     )
             selected.append(result)
-            after = w.after
-            if after and after[0]["title"] == "回酒店办理入住":
-                # 提前结束游览时回店即办理，最早仍须等到用户确认的可入住时间。
-                available = moment(w.date, req.journey.stay.checkin or "14:00")
-                checkin = max(available, moment(w.date, result.end_time))
-                after = [event(checkin, plus(checkin, 25), after[0]["title"], after[0]["basis"])]
-            events.extend([*w.before, *local, *after])
+            events.extend([*w.before, *local, *w.after])
             break
         else:
             # 极短的停留必须先保证能从抵达点去离开点，不为凑餐次挤掉必要路程。

@@ -242,8 +242,8 @@ class AmapService:
         destination_city: str | None = None,
         route_type: str = "walking",
     ) -> RouteInfo:
-        if route_type not in ("walking", "driving", "transit"):
-            raise ValueError("路线类型需为 walking、driving 或 transit")
+        if route_type not in ("walking", "driving", "transit", "bicycling", "taxi"):
+            raise ValueError("请选择步行、自驾、公共交通、打车或骑行")
 
         origin = self.geocode(origin_address, origin_city or destination_city)
         destination = self.geocode(destination_address, destination_city or origin_city)
@@ -259,13 +259,16 @@ class AmapService:
         destination_city: str | None, route_type: str, description: str = "",
         *, departure_date: str = "", departure_time: str = "",
     ) -> RouteInfo:
-        if route_type not in ("walking", "driving", "transit"):
+        if route_type not in ("walking", "driving", "transit", "bicycling", "taxi"):
             raise ValueError("不支持的交通方式")
         arguments = {
             "origin": f"{origin.longitude:.6f},{origin.latitude:.6f}",
             "destination": f"{destination.longitude:.6f},{destination.latitude:.6f}",
         }
         path = f"direction/{route_type}"
+        if route_type in ("taxi","bicycling"):
+            path = "v5/direction/" + ("driving" if route_type=="taxi" else "bicycling")
+            arguments["show_fields"]="cost"
         if route_type == "transit":
             city = origin_city or destination_city
             if not city:
@@ -288,14 +291,25 @@ class AmapService:
                     continue
             raise ValueError("高德未提供可核对的公交线路和票价")
         first = options[0]
+        cost = first.get("cost")
+        cost = cost if isinstance(cost,dict) else {}
+        fare = None
+        if route_type == "taxi":
+            raw = route.get("taxi_cost") or cost.get("taxi")
+            try:
+                quote = float(raw)
+                if isfinite(quote) and quote>0:
+                    fare = quote
+            except (ValueError,TypeError):
+                pass
         instructions = [step["instruction"] for step in first.get("steps", []) if step.get("instruction")]
         return RouteInfo(
             distance=float(first.get("distance") or route["distance"]),
-            duration=int(first["duration"]),
+            duration=int(first.get("duration") or cost.get("duration") or 0),
             route_type=route_type,
             description=" → ".join(instructions) or description,
-            fare=float(first["cost"]) if first.get("cost") else None,
-            tolls=float(first.get("tolls") or 0),
+            fare=fare,
+            tolls=float(first.get("tolls") or cost.get("tolls") or 0),
         )
 
     def geocode(self, address: str, city: str | None = None) -> Location | None:

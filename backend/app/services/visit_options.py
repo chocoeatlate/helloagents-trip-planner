@@ -161,7 +161,7 @@ def adapt_days(req, plan, windows, catalog, editing):
                     any(e["title"].startswith("在酒店等候") for w in windows for e in w.before)
                     and "闭馆" not in reason
                 ):
-                    advice += " 首日未确认提前寄存，若酒店允许请补充寄存信息后重排。"
+                    advice += " 首日未确认提前寄存，建议改到入住后游览。"
                 if len(windows) == 1 and not windows[0].allow_visits:
                     advice += " 抵达较晚请优先休息，离开前要预留接驳时间。"
                 raise JourneyError(
@@ -200,11 +200,7 @@ def explain(req, plan, choice, windows, events):
         notes.append("抵达后先到酒店安顿行李，再用餐或游览。")
     for e in events:
         if e["title"].startswith("在酒店等候"):
-            notes.append(
-                f"未确认入住前寄存，先等到 {e['end'][11:]} 办理入住。若酒店确认可寄存，可补充后重排。"
-            )
-        elif e["title"] == "酒店寄存行李":
-            notes.append("已确认可提前寄存，放好行李即可出发。")
+            notes.append(f"未确认入住前寄存，先等到 {e['end'][11:]} 办理入住。请向酒店核实入住时间。")
         elif e["title"].startswith("等待开放"):
             notes.append(f"{e['title'][7:]}，等到 {e['end'][11:]} 再入场。")
     if any(e["title"] == "休息" for e in events):

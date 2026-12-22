@@ -1,9 +1,9 @@
 """数据模型定义"""
 
 from typing import List, Optional
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import PrivateAttr, BaseModel, Field, field_validator, model_validator
 from datetime import date
-from typing import Literal
+from typing import Literal, Annotated
 from .journey import JourneyInput
 
 
@@ -22,8 +22,43 @@ def validate_travelers(travelers: list[Traveler], people: int):
 Pace = Literal["轻松", "适中", "充实"]
 
 
+Transport = Literal["公共交通", "自驾", "步行", "混合", "打车", "包车", "骑行", "其他"]
+Note = Annotated[str, Field(max_length=160)]
+
+
+class CustomPreferences(BaseModel):
+    travelers: Note = ""
+    transportation: Note = ""
+    accommodation: Note = ""
+    preferences: Note = ""
+    charter_daily: float | None = Field(None, gt=0, le=10000000, allow_inf_nan=False, multiple_of=0.01,
+                                         description="全团每日包车报价，元，未核价留空")
+
+    @field_validator("travelers", "transportation", "accommodation", "preferences")
+    @classmethod
+    def clean(cls, value):
+        return value.strip()
+
+
+class PreferenceProfile(BaseModel):
+    # 从自定义需求中提取的偏好，仅影响候选和排程，不能作为地点或服务的证明。
+    sights: list[str] = Field(default_factory=list, max_length=4)
+    hotels: list[str] = Field(default_factory=list, max_length=3)
+    dining: list[str] = Field(default_factory=list, max_length=3)
+    gentle: bool = False
+    near_metro: bool = False
+    transport: str = ""
+    taxi_wait: int = Field(8,ge=1,le=120)
+
+
 class TripRequest(BaseModel):
     """旅行规划请求"""
+    _profile: PreferenceProfile = PrivateAttr(default_factory=PreferenceProfile)
+
+    @property
+    def local_mode(self):
+        return self._profile.transport or self.transportation
+
     journey: JourneyInput | None = None
     pace: Pace = Field("适中", description="行程节奏")
     city: str = Field(..., description="目的地城市", example="北京")
@@ -33,10 +68,20 @@ class TripRequest(BaseModel):
     budget_limit: int | None = Field(None, gt=0, le=10000000, description="目的地人均预算上限（元）")
     travelers: list[Traveler] = Field(default_factory=list, description="同行类型")
     revisions: list[str] = Field(default_factory=list)
-    transportation: str = Field(..., description="市内交通方式", example="公共交通")
+    custom: CustomPreferences = Field(default_factory=CustomPreferences)
+    transportation: Transport = Field(..., description="市内交通方式", example="公共交通")
     accommodation: str = Field(..., description="住宿偏好", example="经济型酒店")
     preferences: List[str] = Field(default=[], description="旅行偏好标签", example=["历史文化", "美食"])
     free_text_input: Optional[str] = Field(default="", description="额外要求", example="希望多安排一些博物馆")
+
+    @model_validator(mode="before")
+    @classmethod
+    def same_day(cls,data):
+        if isinstance(data,dict) and data.get('start_date') and data['start_date']==data.get('end_date'):
+            journey=data.get('journey')
+            if isinstance(journey,dict) and 'no_stay' not in journey:
+                return {**data,"journey":{**journey,"no_stay":True}}
+        return data
 
     @field_validator("city")
     @classmethod
@@ -58,6 +103,10 @@ class TripRequest(BaseModel):
         if (end - start).days + 1 != self.travel_days:
             raise ValueError("旅行天数应与起止日期一致，且结束日期不得早于开始日期")
         if self.journey:
+            if self.transportation == "其他" and not self.custom.transportation:
+                raise ValueError("请填写其他市内交通方式")
+            if self.accommodation == "其他" and not self.journey.no_stay and not self.custom.accommodation:
+                raise ValueError("请填写其他住宿偏好")
             validate_travelers(self.travelers, self.journey.people)
             self.journey.bounds(self.start_date, self.end_date)
         return self
@@ -96,7 +145,7 @@ class RouteRequest(BaseModel):
     destination_address: str = Field(..., description="终点地址", example="北京市海淀区上地十街10号")
     origin_city: Optional[str] = Field(default=None, description="起点城市")
     destination_city: Optional[str] = Field(default=None, description="终点城市")
-    route_type: str = Field(default="walking", description="路线类型: walking/driving/transit")
+    route_type: str = Field(default="walking", description="路线类型: walking/driving/transit/bicycling/taxi")
 
 
 # ============ 响应模型 ============
@@ -185,7 +234,7 @@ class Hotel(BaseModel):
     distance: str = Field(default="", description="距离景点距离")
     center: Location | None = None
     type: str = Field(default="", description="酒店类型")
-    estimated_cost: float | None = Field(ge=0, allow_inf_nan=False, description="每间每晚预算或用户报价")
+    estimated_cost: float | None = Field(ge=0, allow_inf_nan=False, description="推荐酒店每间每晚预估价格")
 
 
 class TransitRide(BaseModel):
@@ -204,7 +253,8 @@ class TravelLeg(BaseModel):
     mode: str
     distance_m: int
     minutes: int
-    cost: float = Field(ge=0, allow_inf_nan=False)
+    cost: float | None = Field(ge=0, allow_inf_nan=False)
+    vehicles: int = Field(1, ge=1, le=50)
     cost_basis: str
     reference_time: str = ""
     rides: list[TransitRide] = Field(default_factory=list)
@@ -269,6 +319,7 @@ class Budget(BaseModel):
 
 
 class Constraints(BaseModel):
+    profile: PreferenceProfile = Field(default_factory=PreferenceProfile)
     only_required: bool = False
     required: list[str] = Field(default_factory=list)
     excluded: list[str] = Field(default_factory=list)
@@ -296,6 +347,10 @@ class TripPlan(BaseModel):
 
 
 class ReplanRequest(BaseModel):
+    custom: CustomPreferences | None = None
+    transportation: Transport | None = None
+    accommodation: str | None = None
+    preferences: list[str] | None = None
     pace: Pace | None = None
     travelers: list[Traveler] | None = None
     plan: TripPlan

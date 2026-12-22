@@ -41,13 +41,13 @@
       :confirm-loading="regenerating" :closable="!regenerating" :mask-closable="!regenerating" :keyboard="!regenerating"
       :cancel-button-props="{ disabled: regenerating }" :ok-button-props="{ disabled: !changes.trim() && !draftJourney }" @ok="submitReplan">
       <p>城市和日期保持不变，可恢复上一版。</p>
+      <p v-if="legacyHotel">重新规划将替换旧行程中的酒店，改由系统推荐。</p>
       <a-radio-group v-model:value="draftPace" :disabled="regenerating" button-style="solid" aria-label="行程节奏">
         <a-radio-button v-for="p in ['轻松','适中','充实']" :key="p" :value="p">{{ p }}</a-radio-button>
       </a-radio-group>
       <fieldset v-if="draftJourney && tripPlan?.original_request" :disabled="regenerating">
         <JourneyFields v-model="draftJourney" :form="tripPlan.original_request" />
-        <a-button v-if="!draftJourney.no_stay && !draftJourney.stay && tripPlan.hotel_nights" type="link" @click="useHotel">补充当前酒店的入住与寄存信息</a-button>
-        <PartyFields v-model="draftJourney" v-model:travelers="draftTravelers" />
+        <PreferenceFields v-model="draftJourney" :settings="draftPreferences" />
       </fieldset>
       <label for="changes">希望怎样调整</label>
       <a-textarea id="changes" v-model:value="changes" :disabled="regenerating" :maxlength="1500"
@@ -103,7 +103,7 @@
                   <span class="cost-note">可通过“重新规划”调整行程</span>
                 </div>
                 <div class="cost-note" v-if="tripPlan.original_request?.pace">行程节奏 · {{ tripPlan.original_request.pace }}</div>
-                <div class="cost-note" v-if="tripPlan.original_request?.travelers?.length">同行 · {{ tripPlan.original_request.travelers.join('、') }}</div>
+                <div class="cost-note" v-if="companions">同行 · {{ companions }}</div>
                 <div v-if="!tripPlan.journey" class="info-item">
                   <span class="info-label">📅 日期:</span>
                   <span class="info-value">{{ tripPlan.start_date }} 至 {{ tripPlan.end_date }}</span>
@@ -247,12 +247,11 @@
                         <div class="walk" v-if="leg.walk_after_m">下车后步行 {{ distance(leg.walk_after_m) }} 到达</div>
                       </div>
                     </div>
-                    <strong>¥{{ leg.cost }}{{ tripPlan.journey ? leg.mode === '自驾' ? '/车' : '/人' : '' }}</strong>
+                    <strong>{{ legPrice(leg) }}</strong>
                   </div>
                   <div v-if="!tripPlan.journey && !day.legs.length" class="cost-note">当天只有一站，无站间交通费。</div>
                   <div class="leg-totals">
-                    <span v-if="tripPlan.journey">全团路段合计 ¥{{ money(day.legs.reduce((sum, leg) => sum + leg.cost * (leg.mode === '自驾' ? 1 : (tripPlan?.original_request?.journey?.people || 1)), 0)) }}</span>
-                    <span v-else>交通费 ¥{{ money(day.legs.reduce((sum, leg) => sum + leg.cost, 0)) }}</span>
+                    <span v-if="day.legs.length">{{routeCost(day.legs,tripPlan.original_request?.journey?.people || 1)}}</span>
                     <span>景点门票 {{ ticketTotal(day) }}</span>
                   </div>
                 </div>
@@ -373,7 +372,7 @@
                     <a :href="'https://uri.amap.com/marker?position=' + day.hotel.location.longitude + ',' + day.hotel.location.latitude + '&name=' + encodeURIComponent(day.hotel.name)"
                         target="_blank" rel="noopener noreferrer">在高德查看 ↗</a>
                   </a-descriptions-item>
-                  <a-descriptions-item label="预订">{{ day.hotel.type === '用户已订' ? '已预订，以订单为准' : '未预订，房价和余房待确认' }}</a-descriptions-item>
+                  <a-descriptions-item label="预订">{{ legacyHotel ? '历史行程，请核对原订单' : '推荐酒店，房价和余房待确认' }}</a-descriptions-item>
                   <a-descriptions-item :label="tripPlan.journey ? '每间每晚' : '人均每晚预估'">{{ day.hotel.estimated_cost == null ? '待核价' : '¥' + day.hotel.estimated_cost }}</a-descriptions-item>
                   <a-descriptions-item v-if="day.hotel.rating" label="评分">{{ day.hotel.rating }}⭐</a-descriptions-item>
                   <a-descriptions-item v-if="day.hotel.distance && !checking && !reviewError" label="选址参考" :span="2">{{ day.hotel.distance }}</a-descriptions-item>
@@ -473,9 +472,9 @@ import html2canvas from 'html2canvas'
 import jsPDF from 'jspdf'
 import { getAttractionPhotos, reviewTrip, replanTrip } from '@/services/api'
 import JourneyFields from './JourneyFields.vue'
-import PartyFields from './PartyFields.vue'
+import PreferenceFields from './PreferenceFields.vue'
 import JourneyResult from './JourneyResult.vue'
-import { cleanJourney, validateStay } from '@/journey'
+import { cleanJourney, validateStay, preferences, preparePreferences, checkPreferences, legPrice, routeCost } from '@/journey'
 import { currentTrip, saveTrip, openTrip } from '@/history'
 import type { Pace, DayPlan, JourneyInput, PhotoCredit, TripPlan } from '@/types'
 
@@ -492,23 +491,18 @@ const replanStatus = ref('')
 const replanProgress = ref(0)
 let activeReplan: AbortController | undefined
 
+const legacyHotel = computed(() => !!tripPlan.value?.days.some(d=>['用户已订','用户指定'].includes(d.hotel?.type || '')))
+const companions = computed(() => {
+ const req=tripPlan.value?.original_request
+ return [...(req?.travelers || []),req?.custom?.travelers].filter(Boolean).join('、')
+})
 const draftPace = ref<Pace>('适中')
-const draftTravelers = ref<string[]>([])
+const draftPreferences = ref(preferences())
 const draftJourney = ref<JourneyInput>()
-const useHotel = () => {
-  const plan = tripPlan.value
-  const hotel = plan?.days.find(day => day.hotel)?.hotel
-  if (!hotel || !plan?.journey || !draftJourney.value) return
-  draftJourney.value.stay = {
-    name: hotel.name, booked: false, nightly: null, checkin: null, checkout: null,
-    start: plan.journey.checkin_day || plan.start_date, end: plan.journey.checkout_day || plan.end_date,
-    early_storage: false, late_storage: false, night_desk: false
-  }
-}
 const openReplan = () => {
   draftPace.value = tripPlan.value?.original_request?.pace ?? '适中'
   const j = tripPlan.value?.original_request?.journey
-  draftTravelers.value = [...(tripPlan.value?.original_request?.travelers ?? [])]
+  draftPreferences.value = preferences(tripPlan.value?.original_request)
   draftJourney.value = j ? cleanJourney(j) : undefined
   changes.value = ''
   newBudget.value = tripPlan.value?.budget_limit ?? null
@@ -539,7 +533,7 @@ const submitReplan = async () => {
   const current = tripPlan.value
   if (!current || regenerating.value || (!changes.value.trim() && !draftJourney.value)) return
   if (draftJourney.value) {
-    replanError.value = validateStay(draftJourney.value, current.start_date, current.end_date)
+    replanError.value = validateStay(draftJourney.value, current.start_date, current.end_date) || checkPreferences(draftPreferences.value,draftJourney.value.no_stay)
     if (replanError.value) return
   }
   const controller = new AbortController()
@@ -549,10 +543,10 @@ const submitReplan = async () => {
   regenerating.value = true
   replanError.value = ''
   try {
-    const updated = await replanTrip(current, changes.value.trim() || '按最新的抵离、同行和住宿安排重新规划', newBudget.value, (percent, text) => {
+    const updated = await replanTrip(current, changes.value.trim() || '按最新抵离时间、同行、交通、住宿和旅行偏好重新规划', newBudget.value, (percent, text) => {
       replanProgress.value = percent
       replanStatus.value = text
-    }, controller.signal, draftJourney.value ? cleanJourney(draftJourney.value) : undefined, draftTravelers.value, draftPace.value)
+    }, controller.signal, draftJourney.value ? cleanJourney(draftJourney.value) : undefined, preparePreferences(draftPreferences.value, !!draftJourney.value?.no_stay), draftPace.value)
     if (controller.signal.aborted || tripPlan.value !== current) return
     previousPlan.value = current
     await replacePlan(updated)
@@ -607,6 +601,10 @@ const scrollToSection = ({ key }: { key: string }) => {
 
 // 切换编辑模式
 const toggleEditMode = () => {
+  if(legacyHotel.value) {
+    message.warning('旧行程包含自选酒店，请先重新规划以获取推荐酒店。')
+    return
+  }
   editMode.value = true
   // 保存原始数据用于取消编辑
   originalPlan.value = JSON.parse(JSON.stringify(tripPlan.value))

@@ -48,6 +48,8 @@ def restaurant_choices(city, point, meal, allowance, excluded, request=None, con
         searches.insert(0, ("050000", 1200, "小吃"))
     else:
         searches.insert(1, ("050100|050300", 1500, ""))
+    if request and request._profile.dining and meal in ("lunch","dinner"):
+        searches.insert(0,("050000",1200,request._profile.dining[0]))
     candidates = {}
     for category, radius, keyword in searches:
         try:
@@ -93,7 +95,9 @@ def restaurant_choices(city, point, meal, allowance, excluded, request=None, con
             if request:
                 if any(re.search(GROUPS[g][2], name + kind) for g in request.travelers):
                     score += 0.18
-                if set(request.travelers).intersection({"有老人", "亲子"}):
+                if any(t in name+kind for t in request._profile.dining):
+                    score += 0.25
+                if request._profile.gentle or set(request.travelers).intersection({"有老人", "亲子"}):
                     score -= distance / 2500
                 if "美食" in request.preferences and re.search("地方|特色|老字号|非遗|传统", name + kind):
                     score += 0.12

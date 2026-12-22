@@ -48,12 +48,7 @@
       <div v-else>{{ line.title === '抵达' ? '行程开始' : '行程截止' }} · 不安排接驳</div>
     </section>
     <section v-if="plan.hotel_nights">
-      <strong
-        >{{ hotel?.name }} ·
-        {{
-          input.stay ? (input.stay.booked === false ? '自行指定，未预订' : '自行预订') : '推荐酒店，未预订'
-        }}</strong
-      >
+      <strong>{{ hotel?.name }} · {{ legacyHotel ? '历史行程' : '推荐酒店，未预订' }}</strong>
       <div>
         <p>{{ hotel?.address || '地址待确认' }} · 高德地图</p>
         {{ data.checkin_day }} 入住 → {{ data.checkout_day }} 退房 · {{ input.guests }} 人 ·
@@ -61,17 +56,9 @@
       </div>
       <p>
         每间每晚 {{ amount(hotel?.estimated_cost ?? null) }} ·
-        {{ input.stay ? (input.stay.nightly == null ? '请向酒店核价' : '用户提供') : '规划估算，余房待确认' }}
+        {{ legacyHotel ? '历史记录，请自行核对' : '规划估算，余房待确认' }}
       </p>
-      <p>
-        入住 {{ input.stay?.checkin ? input.stay.checkin + '（用户提供）' : '14:00（估算）' }} · 退房截止
-        {{ input.stay?.checkout ? input.stay.checkout + '（用户提供）' : '12:00（估算）' }}
-      </p>
-      <p>
-        入住前寄存 {{ policy(input.stay?.early_storage) }} · 退房后寄存
-        {{ policy(input.stay?.late_storage) }} · 夜间接待 {{ policy(input.stay?.night_desk) }}
-      </p>
-      <small>可在“重新规划”中补充向酒店确认的信息。</small>
+      <p v-if="!legacyHotel">预计 14:00 入住，12:00 前退房。入住、退房时间和寄存服务请向酒店确认。</p>
     </section>
     <p v-else>目的地一日游 · 无住宿</p>
     <p v-if="data.sightseeing_until && data.sightseeing_until > data.arrival">
@@ -95,7 +82,7 @@
           <strong>{{ e.title }}</strong>
           <div v-if="e.leg">
             {{ e.leg.mode }} · {{ (e.leg.distance_m / 1000).toFixed(2) }} 公里 · {{ e.leg.minutes }} 分钟 ·
-            ¥{{ e.leg.cost }} {{ e.leg.mode === '自驾' ? '每车' : '每人' }}
+            {{ legPrice(e.leg) }}
             <div v-for="(r, k) in e.leg.rides" :key="k">
               {{ r.line }} {{ r.direction ? '（往' + r.direction + '）' : '' }} · {{ r.departure }}上车 →
               {{ r.arrival }}下车
@@ -112,12 +99,13 @@
 </template>
 <script setup lang="ts">
 import { computed } from 'vue'
+import { legPrice } from '@/journey'
 import type { TripPlan, Location } from '@/types'
 const props = defineProps<{ plan: TripPlan }>()
 const data = computed(() => props.plan.journey!)
 const input = computed(() => props.plan.original_request!.journey!)
 const hotel = computed(() => props.plan.days.find((d) => d.hotel)?.hotel)
-const policy = (confirmed?: boolean) => (confirmed ? '已由你确认' : '待确认')
+const legacyHotel = computed(() => ['用户已订', '用户指定'].includes(hotel.value?.type || ''))
 const endpoints = computed(() => [
   { title: '抵达', time: data.value.arrival, place: data.value.arrival_place },
   { title: '离开', time: data.value.departure, place: data.value.departure_place },

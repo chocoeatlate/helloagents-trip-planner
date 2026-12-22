@@ -9,7 +9,9 @@ from app.agents.trip_planner_agent import MultiAgentTripPlanner, _retry_call
 from app.api.routes.trip import _revision
 from app.models.journey import JourneyError
 from app.models.schemas import (
+    CustomPreferences,
     DestinationRequest,
+    Hotel,
     Location,
     ReplanRequest,
     TravelLeg,
@@ -18,18 +20,15 @@ from app.models.schemas import (
 from app.services import connections, journey_planner
 from app.services.amap_service import MapUnavailable
 from app.services.attraction_photos import PhotoSelection
+from app.services.dining import restaurant_choices
+from app.services.travel_needs import candidates, parse_intent
 
 MON, TUE = "2027-01-11", "2027-01-12"
 MUSEUM, PARK, ART = "甲博物馆", "乙公园", "丙美术馆"
 
 
-def request(start="09:00", end="18:00", overnight=False, storage=False, **args):
-    stay = (
-        dict(name="测试酒店", start=MON, end=TUE, nightly=200, early_storage=storage)
-        if overnight
-        else None
-    )
-    journey = dict(arrival_time=start, departure_time=end, no_stay=not overnight, stay=stay)
+def request(start="09:00", end="18:00", overnight=False, **args):
+    journey = dict(arrival_time=start, departure_time=end, no_stay=not overnight)
     journey.update(args)
     return DestinationRequest(
         city="测试市",
@@ -63,6 +62,17 @@ class DestinationTests(unittest.TestCase):
             return scope.enter_context(patch("app.services." + target, **kw))
 
         self.owner = object.__new__(MultiAgentTripPlanner)
+        self.owner.hotel_agent = Mock()
+        self.hotel = Hotel(
+            name="测试酒店",
+            estimated_cost=200,
+            type="经济型酒店",
+            poi_type="住宿服务;酒店",
+            poi_id="测试酒店",
+            location=Location(longitude=120, latitude=30),
+        )
+        self.recommend = fake("journey_planner.recommend_hotels", return_value=[self.hotel])
+        fake("journey_planner.nearby_places", return_value=[])
         self.owner.intent_agent = Mock()
         self.owner.planner_agent = Mock()
         self.owner.reviewer_agent = Mock()
@@ -131,18 +141,18 @@ class DestinationTests(unittest.TestCase):
         self.owner.reviewer_agent.run.assert_called()
         return plan
 
-    def test_morning_wait_vs_confirmed_storage(self):
-        for storage in (False, True):
-            plan = self.generate(
-                request(overnight=True, storage=storage, arrival_place="甲站"), [[PARK], [ART]]
-            )
-            events = plan.journey["events"]
-            self.assertEqual(events[1]["leg"]["destination"], "测试酒店")
-            self.assertEqual(
-                events[2]["title"], "酒店寄存行李" if storage else "在酒店等候入住 · 行李随身"
-            )
-            self.assertEqual(plan.days[0].start_time, "09:52" if storage else "14:30")
-            self.assertEqual(plan.hotel_nights, 1)
+    def test_recommended_hotel_and_morning_wait(self):
+        plan = self.generate(request(overnight=True, arrival_place="甲站"), [[PARK], [ART]])
+        self.recommend.assert_called_once()
+        events = plan.journey["events"]
+        self.assertEqual(events[1]["leg"]["destination"], "测试酒店")
+        self.assertEqual(events[2]["title"], "在酒店等候入住 · 行李随身")
+        self.assertEqual(plan.days[0].start_time, "14:30")
+        self.assertEqual(plan.hotel_nights, 1)
+        self.assertEqual(plan.days[1].hotel, plan.days[0].hotel)
+        self.assertEqual(self.owner.review_journey(plan).days[0].hotel.name, "测试酒店")
+        with self.assertRaisesRegex(ValueError, "stay"):
+            request(overnight=True, stay={"name": "指定酒店"})
 
     def test_late_arrival_and_early_departure(self):
         plan = self.generate(request("19:00", "09:30", True, departure_place="乙机场"), [[], []])
@@ -164,7 +174,7 @@ class DestinationTests(unittest.TestCase):
 
     def test_move_closed_required_and_swap(self):
         self.hours[MUSEUM] = "周一闭馆；周二至周日 09:00-17:00"
-        p = self.generate(request(overnight=True, storage=True), [[MUSEUM], [PARK]], [MUSEUM])
+        p = self.generate(request(overnight=True), [[MUSEUM], [PARK]], [MUSEUM])
         self.assertEqual(p.days[1].attractions[0].name, MUSEUM)
         self.assertEqual(p.days[0].attractions[0].name, PARK)
         self.assertIn("闭馆", "".join(p.journey["explanations"]))
@@ -179,7 +189,7 @@ class DestinationTests(unittest.TestCase):
 
     def test_fixed_day_not_silently_changed(self):
         self.hours[MUSEUM] = "周一闭馆；周二 09:00-17:00"
-        req = request(overnight=True, storage=True)
+        req = request(overnight=True)
         req.free_text_input = "第一天上午必须去甲博物馆"
         with self.assertRaisesRegex(JourneyError, TUE):
             self.generate(req, [[MUSEUM], [PARK]], [MUSEUM])
@@ -196,7 +206,7 @@ class DestinationTests(unittest.TestCase):
             WeatherInfo(date=MON, day_weather="暴雨"),
             WeatherInfo(date=TUE, day_weather="晴"),
         ]
-        p = self.generate(request(overnight=True, storage=True), [[PARK], [MUSEUM]], [PARK])
+        p = self.generate(request(overnight=True), [[PARK], [MUSEUM]], [PARK])
         self.assertEqual(p.days[1].attractions[0].name, PARK)
         self.assertIn("暴雨", "".join(p.journey["explanations"]))
 
@@ -206,7 +216,7 @@ class DestinationTests(unittest.TestCase):
         with self.assertRaisesRegex(JourneyError, "住宿.*200.*150"):
             self.generate(req, [[PARK], [MUSEUM]])
         self.assertEqual(req.budget_limit, 150)
-        req.journey.stay.nightly = None
+        self.hotel.estimated_cost = None
         req.budget_limit = 900
         p = self.generate(req, [[PARK], [MUSEUM]])
         costs = p.journey["costs"]
@@ -348,3 +358,212 @@ class DestinationTests(unittest.TestCase):
             )
 
         self.assertGreater(rest(slow), rest(full))
+
+    def test_charter_group_price_counts_each_date_once(self):
+        req = request(overnight=True, arrival_place="甲站", departure_place="乙站", people=5)
+        req.transportation = "包车"
+        req.custom = CustomPreferences(charter_daily=600)
+
+        def charter(*args):
+            return leg(*args).model_copy(update={"mode": "包车", "cost": None})
+
+        with (
+            patch("app.services.trip_inspector.travel_leg", side_effect=charter),
+            patch("app.services.connections.travel_leg", side_effect=charter),
+        ):
+            plan = self.generate(req, [[PARK], [ART]])
+            self.assertGreater(len([e for e in plan.journey["events"] if "leg" in e]), 2)
+            rows = [r for r in plan.journey["costs"]["lines"] if "包车" in r["label"]]
+            self.assertEqual([r["group"] for r in rows], [1200])
+            self.assertEqual(plan.budget.total_transportation, 240)
+            req.custom.charter_daily = None
+            unquoted = self.generate(req, [[PARK], [ART]])
+            self.assertIn("市内包车", unquoted.journey["costs"]["unknown"])
+            req.custom.charter_daily = 600
+            req.budget_limit = 200
+            with self.assertRaisesRegex(JourneyError, "包车"):
+                self.generate(req, [[PARK], [ART]], [PARK, ART])
+
+    def test_taxi_count_and_replan_clear_custom(self):
+        req = request(people=5)
+        req.transportation = "其他"
+        req.custom = CustomPreferences(
+            transportation="网约车", travelers="行动不便的长辈", preferences="必须去乙公园，喜欢园林"
+        )
+
+        def taxi(*args):
+            return leg(*args).model_copy(update={"mode": "打车", "cost": 25})
+
+        with patch("app.services.trip_inspector.travel_leg", side_effect=taxi):
+            plan = self.generate(req, [[PARK, ART]])
+            self.assertEqual(plan.days[0].legs[0].vehicles, 2)
+            self.assertEqual(plan.budget.total_transportation, 10)
+            self.assertEqual(plan.days[0].transportation, "打车")
+            self.assertTrue(plan.constraints.profile.gentle)
+            self.assertIn(PARK, plan.constraints.required)
+            self.assertIn("园林", plan.constraints.profile.sights)
+            self.assertEqual(self.owner.review_journey(plan).budget.total_transportation, 10)
+            for agent in (self.owner.intent_agent, self.owner.planner_agent, self.owner.reviewer_agent):
+                self.assertIn("网约车", agent.run.call_args.args[0])
+                self.assertIn("行动不便的长辈", agent.run.call_args.args[0])
+        newer = _revision(
+            ReplanRequest(
+                plan=plan, changes="调整同行", transportation="步行", custom=CustomPreferences()
+            )
+        )
+        second = self.generate(newer, [[PARK, ART]])
+        self.assertFalse(second.constraints.profile.gentle)
+        self.assertEqual(second.days[0].transportation, "步行")
+        self.assertEqual(second.budget.total_transportation, 0)
+        self.assertEqual(plan.original_request.custom.transportation, "网约车")
+
+    def test_unpriced_taxi_is_not_free(self):
+        req = request(people=2)
+        req.transportation = "打车"
+        with patch(
+            "app.services.trip_inspector.travel_leg",
+            side_effect=lambda *a: leg(*a).model_copy(update={"mode": "打车", "cost": None}),
+        ):
+            plan = self.generate(req, [[PARK, ART]])
+        costs = plan.journey["costs"]
+        self.assertIn("打车", "".join(costs["unknown"]))
+        self.assertIsNone(next(r for r in costs["lines"] if r["category"] == "city")["each"])
+
+    def test_other_hotel_proximity_and_custom_pace(self):
+        req = request(overnight=True)
+        req.accommodation = "其他"
+        req.custom = CustomPreferences(
+            accommodation="地铁附近的公寓", travelers="轮椅使用者", preferences="素食"
+        )
+        near = self.hotel.model_copy(
+            update=dict(name="近站公寓", poi_id="near", location=Location(longitude=120.01, latitude=30))
+        )
+        self.recommend.return_value = [self.hotel, near]
+
+        def nearby(city, pos, types, *rest):
+            return (
+                [dict(type="交通设施服务;地铁站")]
+                if pos.longitude == 120.01 and types.startswith("15")
+                else []
+            )
+
+        with patch("app.services.journey_planner.nearby_places", side_effect=nearby):
+            plan = self.generate(req, [[PARK], [MUSEUM, ART]])
+        self.assertEqual(plan.days[0].hotel.name, "近站公寓")
+        self.assertIn("公寓", plan.constraints.profile.hotels)
+        self.assertIn("素食", plan.constraints.profile.dining)
+        pause = next(e for e in plan.journey["events"] if e["title"] == "休息")
+        self.assertEqual(
+            connections.minutes(
+                connections.datetime.fromisoformat(pause["start"]),
+                connections.datetime.fromisoformat(pause["end"]),
+            ),
+            20,
+        )
+
+    def test_transport_rejects_unsupported_modes(self):
+        req = request()
+        req.transportation = "其他"
+        req.custom = CustomPreferences(transportation="直升机")
+        with self.assertRaisesRegex(JourneyError, "暂时无法可靠"):
+            self.generate(req, [[PARK]])
+        self.owner.planner_agent.run.assert_not_called()
+        self.owner.intent_agent.run.assert_called_once()
+
+    def test_map_cost_and_time_adapters(self):
+        from app.services.trip_routes import _road, travel_leg
+
+        _road.cache_clear()
+        self.addCleanup(_road.cache_clear)
+        from app.services.amap_service import AmapService
+
+        other = self.hotel.model_copy(
+            update=dict(name="另一地点", location=Location(longitude=120.02, latitude=30))
+        )
+
+        def query(path, **kwargs):
+            if path == "v5/direction/bicycling":
+                return {"route": {"paths": [dict(distance="6000", duration="1890")]}}
+            if path == "v5/direction/driving":
+                return {
+                    "route": {
+                        "taxi_cost": "22",
+                        "paths": [dict(distance="6600", cost=dict(duration="601"))],
+                    }
+                }
+            self.assertEqual(path, "direction/driving")
+            return {"route": {"paths": [dict(distance="6600", duration="601", tolls="2")]}}
+
+        with (
+            patch("app.services.trip_routes.get_amap_service", return_value=object.__new__(AmapService)),
+            patch("app.services.amap_service._amap_query", side_effect=query),
+        ):
+            actual = lambda mode: travel_leg("测试市", self.hotel, other, mode)
+            self.assertEqual((actual("打车").minutes, actual("打车").cost), (19, 22))
+            self.assertEqual((actual("骑行").minutes, actual("骑行").cost), (37, 3))
+            self.assertEqual(actual("自带自行车").cost, 0)
+            self.assertEqual((actual("包车").minutes, actual("包车").cost), (16, None))
+            self.assertEqual((actual("自驾").minutes, actual("自驾").cost), (11, 8))
+
+    def test_intent_tags_affect_poi_ranking_but_cannot_invent_a_location(self):
+
+        req = request()
+        req.custom = CustomPreferences(preferences="喜欢音乐演出")
+        self.owner.intent_agent.run.return_value = json.dumps(
+            dict(profile=dict(tags=["剧院", "模型虚构门店"]))
+        )
+        rules = parse_intent(self.owner.intent_agent, req)
+        self.assertEqual(rules.profile.sights, ["剧院"])
+        rows = [
+            dict(name=n, cityname="测试市", id=n, type="风景名胜", location="120,30")
+            for n in ["公园乙", "城市剧院"]
+        ]
+        with patch("app.services.travel_needs.search_amap_places", return_value=rows) as lookup:
+            result = candidates(req, [], rules, None)
+        self.assertEqual(lookup.call_args_list[0].args[0], "剧院")
+        self.assertEqual(result[0]["地点"], "城市剧院")
+        self.assertNotIn("模型虚构门店", str(result))
+
+    def test_custom_taxi_wait_changes_both_pickup_and_return(self):
+        def taxi(*args):
+            return leg(*args).model_copy(update={"mode": "打车", "cost": 25})
+
+        req = request(overnight=True, arrival_place="甲站", departure_place="乙站", end="10:00")
+        req.transportation = "其他"
+        with (
+            patch("app.services.trip_inspector.travel_leg", side_effect=taxi),
+            patch("app.services.connections.travel_leg", side_effect=taxi),
+        ):
+            req.custom = CustomPreferences(transportation="网约车，等车预留15分钟")
+            p = self.generate(req, [[PARK], []])
+        hops = [e for e in p.journey["events"] if "leg" in e]
+        self.assertEqual(len(hops), 4)
+        self.assertTrue(all(e["leg"]["minutes"] == 19 for e in hops))
+        self.assertEqual(p.budget.total_transportation, 100)
+        self.assertLessEqual(hops[-1]["end"], p.journey["deadline"])
+
+    def test_same_day_defaults_without_hotel(self):
+        raw = request().model_dump()
+        del raw["journey"]["no_stay"]
+        self.assertTrue(DestinationRequest.model_validate(raw).journey.no_stay)
+
+    def test_custom_restaurant_ranking(self):
+        from app.services.custom_preferences import profile_for
+
+        req = request()
+        req.custom = CustomPreferences(preferences="偏好素食")
+        req._profile = profile_for(req, {})
+        shops = [
+            dict(
+                id=n,
+                name=n,
+                type="餐饮服务;中餐厅",
+                cityname=req.city,
+                location="120,30",
+                biz_ext={"rating": "4.6", "cost": "30"},
+            )
+            for n in ["甲餐厅", "乙素食馆"]
+        ]
+        with patch("app.services.dining.nearby_places", return_value=shops):
+            result = restaurant_choices(req.city, self.hotel.location, "lunch", 35, set(), req)
+        self.assertEqual(result[0].name, "乙素食馆")

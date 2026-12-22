@@ -39,12 +39,17 @@ def _revision(body: ReplanRequest):
     request = original.model_copy(deep=True)
     if body.pace is not None:
         request.pace = body.pace
-    if body.travelers is not None:
-        request.travelers = body.travelers
+    for field in ("travelers", "custom", "transportation", "accommodation", "preferences"):
+        if getattr(body,field) is not None:
+            setattr(request,field,getattr(body,field))
     if body.journey:
         request.journey = body.journey
     if request.journey:
         try:
+            if request.transportation == "其他" and not request.custom.transportation:
+                raise ValueError("请填写其他市内交通方式")
+            if request.accommodation == "其他" and not request.journey.no_stay and not request.custom.accommodation:
+                raise ValueError("请填写其他住宿偏好")
             validate_travelers(request.travelers, request.journey.people)
             request.journey.bounds(request.start_date, request.end_date)
         except ValueError as exc:

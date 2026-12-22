@@ -50,7 +50,7 @@ def clock(match):
 
 
 def clauses(req):
-    for raw in [req.free_text_input or "", *req.revisions]:
+    for raw in [req.free_text_input or "", req.custom.travelers, req.custom.preferences, *req.revisions]:
         raw = re.sub(
             r"[，,]\s*(?=(?:至少|停留|参观|游览|游玩|逛|玩|待|预留|时长|为|约|\s)+(?:\d|[一二三四五六七八九十两]))",
             "",
@@ -156,7 +156,7 @@ def required_name(item, rules):
 
 def rest_minutes(req):
     return {"轻松": 25, "适中": 10, "充实": 5}[req.pace] + (
-        10 if {"亲子", "有老人"}.intersection(req.travelers) else 0
+        10 if req._profile.gentle or {"亲子", "有老人"}.intersection(req.travelers) else 0
     )
 
 
