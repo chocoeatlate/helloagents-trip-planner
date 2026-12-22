@@ -134,7 +134,9 @@ class DestinationTests(unittest.TestCase):
                 for e in events
             )
         )
-        self.assertTrue(all(a["end"] <= b["start"] for a, b in zip(events, events[1:])))
+        self.assertEqual(events[0]["start"], plan.journey["arrival"])
+        self.assertEqual(events[-1]["end"], plan.journey["departure"])
+        self.assertTrue(all(a["end"] == b["start"] for a, b in zip(events, events[1:])))
         self.assertTrue(
             all(e["end"] <= plan.journey["sightseeing_until"] for e in events if e.get("poi_id"))
         )
@@ -166,8 +168,8 @@ class DestinationTests(unittest.TestCase):
         events = plan.journey["events"]
         self.assertEqual(events[0]["end"], MON + "T09:00")
         self.assertEqual(events[-1]["start"], MON + "T15:00")
-        self.assertTrue(any("附近休息" in e["title"] for e in events))
-        self.assertEqual(events[-2]["end"], MON + "T14:40")
+        self.assertTrue(any("附近自由活动" in e["title"] for e in events))
+        self.assertEqual(events[-2]["end"], MON + "T15:00")
         self.assertEqual(
             [(l.origin, l.destination) for l in plan.days[0].legs], [("甲站", PARK), (PARK, "乙机场")]
         )
@@ -271,7 +273,7 @@ class DestinationTests(unittest.TestCase):
         self.assertEqual(p.days[0].legs, stops)
 
     def test_late_arrival_and_early_departure(self):
-        plan = self.generate(request("19:00", "09:30", True, departure_place="乙机场"), [[], []])
+        plan = self.generate(request("18:00", "09:30", True, departure_place="乙机场"), [[], []])
         self.assertFalse(any(d.attractions for d in plan.days))
         self.assertEqual(plan.journey["deadline"], TUE + "T07:30")
         self.assertEqual(plan.days[0].meals[0].type, "dinner")
@@ -337,6 +339,58 @@ class DestinationTests(unittest.TestCase):
         self.assertEqual(p.days[1].attractions[0].name, PARK)
         self.assertIn("暴雨", "".join(p.journey["explanations"]))
 
+    def test_meal_windows_and_full_timeline_include_hotel_rest(self):
+        req = request("07:40", "19:40", True, arrival_place="甲站", departure_place="乙站")
+        req.pace = "轻松"
+        plan = self.generate(req, [[MUSEUM], [PARK]], [MUSEUM, PARK])
+        limits = {
+            "breakfast": ("07:00", "09:00"),
+            "lunch": ("11:00", "13:00"),
+            "dinner": ("17:00", "19:00"),
+        }
+        for day in plan.days:
+            self.assertEqual([m.type for m in day.meals], list(limits))
+            for meal in day.meals:
+                start = connections.moment(day.date, meal.start_time)
+                self.assertGreaterEqual(meal.start_time, limits[meal.type][0])
+                self.assertLessEqual(
+                    connections.plus(start, meal.minutes).strftime("%H:%M"), limits[meal.type][1]
+                )
+        events = plan.journey["events"]
+        self.assertTrue(
+            any(e["title"] == "酒店休息" and e["start"][:10] != e["end"][:10] for e in events)
+        )
+        self.assertTrue(
+            any(
+                e["title"] == "酒店休息或自由活动"
+                and connections.minutes(
+                    connections.datetime.fromisoformat(e["start"]),
+                    connections.datetime.fromisoformat(e["end"]),
+                )
+                >= 90
+                for e in events
+            )
+        )
+        self.assertEqual(events[-2]["leg"]["origin"], self.hotel.name)
+        self.assertEqual(events[-2]["end"], events[-1]["start"])
+        self.assertFalse(any("余量" in e["title"] for e in events))
+
+    def test_early_hub_route_checks_actual_departure(self):
+        deadline = connections.moment(MON, "12:00")
+        calls = []
+
+        def query(at):
+            calls.append(at.strftime("%H:%M"))
+            duration = {"12:00": 20, "11:40": 25, "11:35": 25}[calls[-1]]
+            return leg("", self.hotel, self.hotel).model_copy(update={"minutes": duration})
+
+        start, route = connections.latest_departure(query, deadline, None)
+        self.assertEqual(calls, ["12:00", "11:40", "11:35"])
+        self.assertEqual(connections.plus(start, route.minutes), deadline)
+        self.assertEqual(
+            DestinationRequest.model_validate(dict(request().model_dump(), pace="特种兵")).pace, "充实"
+        )
+
     def test_budget_overrun_and_unknown_prices(self):
         req = request(overnight=True)
         req.budget_limit = 150
@@ -380,7 +434,12 @@ class DestinationTests(unittest.TestCase):
         req.free_text_input = "中午十二点去甲博物馆，参观一小时"
         plan = self.generate(req, [[MUSEUM]], [MUSEUM])
         self.assertEqual(plan.days[0].attractions[0].visit_start, "12:00")
-        self.assertEqual(plan.days[0].meals[0].start_time, "13:00")
+        self.assertFalse(any(m.type == "lunch" for m in plan.days[0].meals))
+        req = request("11:00", "17:00")
+        req.free_text_input = "中午十一点半去甲博物馆，参观半小时"
+        plan = self.generate(req, [[MUSEUM]], [MUSEUM])
+        self.assertEqual(plan.days[0].attractions[0].visit_start, "11:30")
+        self.assertEqual(plan.days[0].meals[0].start_time, "12:00")
 
     def test_brief_requested_visit_fits_short_window(self):
         req = request("10:00", "12:30")
@@ -407,7 +466,7 @@ class DestinationTests(unittest.TestCase):
         with self.assertRaisesRegex(JourneyError, "指定景点"):
             self.owner.review_journey(edited)
         revised = _revision(
-            ReplanRequest(plan=original, changes="提前离开", journey=request(end="10:00").journey)
+            ReplanRequest(plan=original, changes="提前离开", journey=request(end="09:50").journey)
         )
         with self.assertRaisesRegex(JourneyError, "没有足够"):
             self.generate(revised, [[PARK]], [PARK])
@@ -478,7 +537,9 @@ class DestinationTests(unittest.TestCase):
         self.assertLess(len(slow.days[0].attractions), len(full.days[0].attractions))
 
         def rest(p):
-            e = next(e for e in p.journey["events"] if e["title"] == "休息")
+            e = next((e for e in p.journey["events"] if e["title"] == "休息"), None)
+            if not e:
+                return 0
             return connections.minutes(
                 connections.datetime.fromisoformat(e["start"]),
                 connections.datetime.fromisoformat(e["end"]),

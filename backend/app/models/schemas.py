@@ -19,7 +19,7 @@ def validate_travelers(travelers: list[Traveler], people: int):
         raise ValueError("结伴出行请填写至少 2 人")
 
 
-Pace = Literal["轻松", "适中", "充实"]
+Pace = Literal["轻松", "适中", "充实", "特种兵"]
 
 
 Transport = Literal["公共交通", "自驾", "步行", "混合", "打车", "包车", "骑行", "其他"]
@@ -73,6 +73,11 @@ class TripRequest(BaseModel):
     accommodation: str = Field(..., description="住宿偏好", example="经济型酒店")
     preferences: List[str] = Field(default=[], description="旅行偏好标签", example=["历史文化", "美食"])
     free_text_input: Optional[str] = Field(default="", description="额外要求", example="希望多安排一些博物馆")
+
+    @field_validator("pace")
+    @classmethod
+    def normalize_pace(cls, value):
+        return "充实" if value == "特种兵" else value
 
     @model_validator(mode="before")
     @classmethod
@@ -359,6 +364,11 @@ class ReplanRequest(BaseModel):
     changes: str = Field(min_length=1, max_length=1500)
     budget_limit: int | None = Field(None, gt=0, le=10000000)
 
+    @field_validator("pace")
+    @classmethod
+    def normalize_pace(cls, value):
+        return TripRequest.normalize_pace(value)
+
 
 class TripPlanResponse(BaseModel):
     """旅行计划响应"""
@@ -418,4 +428,3 @@ class ErrorResponse(BaseModel):
     success: bool = Field(default=False, description="是否成功")
     message: str = Field(..., description="错误消息")
     error_code: Optional[str] = Field(default=None, description="错误代码")
-

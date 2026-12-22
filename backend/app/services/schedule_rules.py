@@ -52,7 +52,7 @@ def clock(match):
 def clauses(req):
     for raw in [req.free_text_input or "", req.custom.travelers, req.custom.preferences, *req.revisions]:
         raw = re.sub(
-            r"[，,]\s*(?=(?:至少|停留|参观|游览|游玩|逛|玩|待|预留|时长|为|约|\s)+(?:\d|[一二三四五六七八九十两]))",
+            r"[，,]\s*(?=(?:至少|停留|参观|游览|游玩|逛|玩|待|预留|时长|为|约|\s)+(?:\d|[一二三四五六七八九十两半]))",
             "",
             raw,
         )
@@ -130,11 +130,17 @@ def visit_limit(req, wanted):
             limit.start = clock(at)
             limit.exact = True
         duration = re.match(
-            rf"\s*(?:要|至少|停留|参观|游览|玩|逛|游玩|待|留足|预留|必须|用时|时长|为|约|\s)*(\d+\.\d+|{NUM})(?:个)?(小时|分钟)(半)?",
+            rf"\s*(?:要|至少|停留|参观|游览|玩|逛|游玩|待|留足|预留|必须|用时|时长|为|约|\s)*(\d+\.\d+|{NUM}|半)(?:个)?(小时|分钟)(半)?",
             after,
         )
         if duration:
-            qty = float(duration[1]) if "." in duration[1] else number(duration[1])
+            qty = (
+                0.5
+                if duration[1] == "半"
+                else float(duration[1])
+                if "." in duration[1]
+                else number(duration[1])
+            )
             limit.duration = round(qty * (60 if duration[2] == "小时" else 1)) + (
                 30 if duration[3] else 0
             )
@@ -155,16 +161,17 @@ def required_name(item, rules):
 
 
 def rest_minutes(req):
-    return {"轻松": 25, "适中": 10, "充实": 5}[req.pace] + (
+    return {"轻松": 35, "适中": 10, "充实": 0}[req.pace] + (
         10 if req._profile.gentle or {"亲子", "有老人"}.intersection(req.travelers) else 0
     )
 
 
 def target_count(req, minutes):
-    if minutes < 90:
+    if minutes < 45:
         return 0
-    count = {"轻松": 2, "适中": 3, "充实": 5}[req.pace]
-    return min(count, max(1, minutes // ({"轻松": 175, "适中": 125, "充实": 95}[req.pace])))
+    max_count = {"轻松": 2, "适中": 5, "充实": 9}[req.pace]
+    typical_minutes = {"轻松": 200, "适中": 120, "充实": 75}[req.pace]
+    return min(max_count, max(1, (minutes + typical_minutes // 2) // typical_minutes))
 
 
 # 只对已核实的城市和高德正式名称精确匹配，避免将总馆时长用于分馆。

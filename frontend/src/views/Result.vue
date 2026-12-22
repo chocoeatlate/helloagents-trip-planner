@@ -43,7 +43,7 @@
       <p>城市和日期保持不变，可恢复上一版。</p>
       <p v-if="legacyHotel">重新规划将替换旧行程中的酒店，改由系统推荐。</p>
       <a-radio-group v-model:value="draftPace" :disabled="regenerating" button-style="solid" aria-label="行程节奏">
-        <a-radio-button v-for="p in ['轻松','适中','充实']" :key="p" :value="p">{{ p }}</a-radio-button>
+        <a-radio-button v-for="p in ['轻松','适中','充实']" :key="p" :value="p">{{ p === '充实' ? '特种兵' : p }}</a-radio-button>
       </a-radio-group>
       <fieldset v-if="draftJourney && tripPlan?.original_request" :disabled="regenerating">
         <JourneyFields v-model="draftJourney" :form="tripPlan.original_request"

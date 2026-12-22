@@ -207,8 +207,31 @@ def locate(city, name, purpose, selected=""):
     )
 
 
+def latest_departure(query, deadline, first):
+    """按查询到的路线时长倒推出发时刻，保留最晚一条能按时抵达的实际路线。"""
+    best = None
+    candidate = plus(deadline, -first[1].minutes) if first else deadline
+    seen = set()
+    for _ in range(6):
+        if candidate in seen:
+            break
+        seen.add(candidate)
+        leg = query(candidate)
+        if leg is None:
+            # 截止时刻可能已无班次，继续向前查，而不假定还能乘坐。
+            candidate = plus(candidate, -30)
+            continue
+        arrives = plus(candidate, leg.minutes)
+        if arrives <= deadline:
+            if best is None or candidate > best[0]:
+                best = candidate, leg
+            if arrives == deadline:
+                break
+        candidate = plus(deadline, -leg.minutes)
+    return best or first
+
+
 def transfer(city, left, right, time, mode, backwards=False, people=1, taxi_wait=8):
-    # 逆推时再按实际出发点查公交，保留早到的安全余量。
     def query(at):
         try:
             return for_party(
@@ -219,21 +242,21 @@ def transfer(city, left, right, time, mode, backwards=False, people=1, taxi_wait
         except MapUnavailable:
             raise ServiceUnavailable("高德接驳查询暂时不可用，请稍后重试。") from None
         except ValueError:
+            return None
+
+    if backwards:
+        result = latest_departure(query, time, None)
+        if not result:
+            raise JourneyError(
+                f"查不到能按时抵达的{left.name}至{right.name}{mode}路线，请调整时刻或市内交通方式。"
+            )
+        start, leg = result
+    else:
+        start, leg = time, query(time)
+        if not leg:
             raise JourneyError(
                 f"查不到{left.name}到{right.name}的{mode}接驳，请核对地点或更换市内交通方式。"
-            ) from None
-
-    leg = query(time)
-    start = time
-    if backwards:
-        start = plus(time, -leg.minutes - 10)
-        for _ in range(3):
-            leg = query(start)
-            if plus(start, leg.minutes) <= time:
-                break
-            start = plus(time, -leg.minutes - 10)
-        else:
-            raise JourneyError("接驳时间不足，请调整离开时刻。")
+            )
     end = plus(start, leg.minutes)
     return (
         start,
@@ -260,18 +283,13 @@ class Choice:
     direct: bool
 
 
-# 规划估算（分钟）。分别预留出站、候车等手续和离开前不再游览的时间。
+# 按枢纽类型估算出站及进站到上车的用时。
 HUB_BUFFERS = {
-    "火车站": (20, 45, 90, "出站", "进站、安检及候车"),
-    "机场": (40, 120, 180, "出站及取行李", "值机、托运、安检及候机"),
-    "长途汽车站": (10, 30, 90, "出站", "进站及候车"),
-    "客运码头": (20, 60, 90, "下船及出港", "安检及候船"),
+    "火车站": (20, 45, "出站", "进站、安检及候车"),
+    "机场": (40, 120, "出站及取行李", "值机、托运、安检及候机"),
+    "长途汽车站": (10, 30, "出站", "进站及候车"),
+    "客运码头": (20, 60, "下船及出港", "安检及候船"),
 }
-
-
-def sightseeing_deadline(departure, hub):
-    reserve = HUB_BUFFERS[hub.category][2] if hub else 90
-    return plus(departure, -reserve)
 
 
 class LocalAccess:
@@ -297,11 +315,11 @@ class LocalAccess:
         self.ready = self.arrival
         self.deadline = self.departure
         if self.entry:
-            duration, _, _, title, _ = HUB_BUFFERS[self.entry.category]
+            duration, _, title, _ = HUB_BUFFERS[self.entry.category]
             self.ready = plus(self.arrival, duration)
             self.before.append(event(self.arrival, self.ready, title, "规划估算"))
         if self.exit:
-            _, duration, _, _, title = HUB_BUFFERS[self.exit.category]
+            _, duration, _, title = HUB_BUFFERS[self.exit.category]
             self.deadline = plus(self.departure, -duration)
             self.after.append(event(self.deadline, self.departure, title, "规划估算"))
         if self.ready >= self.deadline:
@@ -316,7 +334,7 @@ class LocalAccess:
             arrival_place=self.entry.facts() if self.entry else None,
             departure_place=self.exit.facts() if self.exit else None,
             deadline=stamp(self.deadline),
-            sightseeing_until=stamp(sightseeing_deadline(self.departure, self.exit)),
+            sightseeing_until=stamp(self.deadline),
         )
 
     def preview(self):
@@ -361,7 +379,7 @@ class LocalAccess:
             burden += leg.minutes
         if hotel and self.exit and self.exit.poi_id != hotel.poi_id:
             # 末日按进站截止时间倒推酒店出发时刻，最后一个景点必须在此之前回店。
-            end, arrive, leg, route = transfer(
+            end, _, leg, route = transfer(
                 req.city,
                 hotel,
                 self.exit,
@@ -371,8 +389,6 @@ class LocalAccess:
                 people=j.people,
                 taxi_wait=req._profile.taxi_wait,
             )
-            if arrive < self.deadline:
-                after.insert(0, event(arrive, self.deadline, "接驳余量", "规划估算"))
             after.insert(0, route)
             if leg.cost is not None:
                 cost += leg.cost * units(leg.mode, j.people)
