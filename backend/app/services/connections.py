@@ -5,9 +5,9 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 
-from ..models.journey import JourneyError
+from ..models.journey import JourneyError, ServiceUnavailable
 from ..models.schemas import Hotel, Location
-from .amap_service import parse_amap_location, same_city, search_amap_places
+from .amap_service import MapUnavailable, parse_amap_location, same_city, search_amap_places
 from .trip_routes import travel_leg
 
 
@@ -112,6 +112,8 @@ def transfer(city, left, right, time, mode, backwards=False):
     def query(at):
         try:
             return travel_leg(city, left, right, mode, at.date().isoformat(), at.strftime("%H:%M"))
+        except MapUnavailable:
+            raise ServiceUnavailable("高德接驳查询暂时不可用，请稍后重试。") from None
         except ValueError:
             raise JourneyError(
                 f"查不到{left.name}到{right.name}的{mode}接驳，请核对地点或更换市内交通方式。"
@@ -230,23 +232,32 @@ class LocalAccess:
             raise JourneyError("市内接驳已占满停留时间，请调整地点、交通方式或抵离时刻。")
         first, last = start.date(), end.date()
         nights = 0
+        access_cost = cost
         if hotel:
             if start.hour >= 22 or start.hour < 6:
                 if not (j.stay and j.stay.night_desk):
                     raise JourneyError(
-                        "夜间到店请先确认酒店接待条件并填写预订，凌晨入住需确认前一晚客房。"
+                        "夜间到店需确认酒店接待。请指定酒店并确认夜间接待，或提前抵达。凌晨入住需预订前一晚。"
                     )
                 if start.hour < 6:
+                    if not j.stay.booked:
+                        raise JourneyError("凌晨入住需预订前一晚并确认夜间接待，请核对预订或调整抵达时间。")
                     first -= timedelta(days=1)
             if j.stay and (j.stay.start != first or j.stay.end != last):
-                raise JourneyError("已订住宿日期与到店或离店日期冲突，请核对入住、退房日期及凌晨接待。")
+                raise JourneyError("指定住宿日期与到店或离店日期冲突，请核对入住、退房日期及凌晨接待。")
             nights = (last - first).days
             if nights < 1:
                 raise JourneyError("没有可用的住宿晚数，请核对抵离时间及住宿条件。")
             if hotel.estimated_cost is not None:
                 cost += hotel.estimated_cost * j.rooms * nights
         if req.budget_limit and round(cost, 2) > req.budget_limit * j.people:
-            raise JourneyError("住宿和接驳费用已超人均预算，请调整住宿或预算。")
+            breakdown = f"已知接驳约 ¥{access_cost:g}" if access_cost else ""
+            if hotel and hotel.estimated_cost is not None:
+                breakdown = f"住宿 {j.rooms} 间 × {nights} 晚约 ¥{cost - access_cost:g}" + (f"，{breakdown}" if breakdown else "")
+            raise JourneyError(
+                f"{breakdown}，人均约 ¥{cost/j.people:.2f}，已超过人均预算 ¥{req.budget_limit}。"
+                "请调整住宿、交通方式或预算后再规划。"
+            )
         return Choice(
             hotel,
             start,
@@ -269,6 +280,8 @@ class LocalAccess:
         for rank, hotel in enumerate(hotels):
             try:
                 choices.append(self.option(hotel, rank))
+            except ServiceUnavailable:
+                raise
             except JourneyError as exc:
                 errors.append(str(exc))
         if not choices:

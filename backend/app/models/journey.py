@@ -13,11 +13,16 @@ class JourneyError(ValueError):
     """可向用户说明的目的地约束冲突。"""
 
 
+class ServiceUnavailable(JourneyError):
+    """必要服务未能返回结果，重试时保留原条件。"""
+
+
 class Stay(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     name: str = Field(min_length=2, max_length=100)
     start: date
     end: date
+    booked: bool = True
     nightly: Money | None = None
     checkin: Clock | None = None
     checkout: Clock | None = None

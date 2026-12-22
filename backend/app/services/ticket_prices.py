@@ -91,7 +91,7 @@ def check_ticket_prices(plan: TripPlan, editing: bool):
                 item.ticket_price, item.ticket_basis, item.ticket_source = published
                 continue
             item.ticket_source = None
-            if item.ticket_price > 0:
+            if item.ticket_price is not None and item.ticket_price > 0:
                 item.ticket_basis = "预算暂按此金额预留，实际票价待核实"
             elif not editing or not item.ticket_basis:
                 pending.append((item, day.date))
@@ -100,4 +100,5 @@ def check_ticket_prices(plan: TripPlan, editing: bool):
     for day in plan.days:
         for item in day.attractions:
             if not item.ticket_price and not item.ticket_source and item.category != "公共商圈":
+                item.ticket_price = 0  # 旧版计费器仅对已核价金额求和。
                 item.ticket_basis = "门票待核价，不计入小计"

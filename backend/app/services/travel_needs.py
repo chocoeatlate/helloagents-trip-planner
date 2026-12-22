@@ -32,13 +32,13 @@ REVIEW_PROMPT = """你是独立行程复核智能体。核对原始需求和所�
 逐项核查必去与排除项、全部偏好、同行人、餐饮禁忌、天气、开放时段、预算与每天用时。只用提供的证据。
 以实际时间及游览时段为准，早上、下午、晚上都列有实际游览时即视为时段完整，不设每时段额外时长门槛。仅当用户在文字中明确指定半天时，游览、交通和等候合计至多240分钟，另外可留一餐60分钟。直接比较扣除用餐后的时间和上限，不为凑数增加地点。
 住宿偏好仅参与排序，除非用户明确要求必须住某档次，否则不要仅因不同档次或用餐前等候而退回。
-核实景点符合用户偏好且具有当地特色，不把交通设施或普通住宅、写字楼当作游览点。全天默认早上、下午、晚上都有实际游览，明确限量或提前结束时优先遵从用户。
+核实景点符合用户偏好且具有当地特色，不把交通设施或普通住宅、写字楼当作游览点。以节奏和实际时段为准，休息和自由活动是合理安排，除用户明确指定外不要求每个时段都游览。
 填写抵离时间时，以目的地时间线为准。严格检查抵离边界和游览截止时间，游览截止后仅允许用餐、休息、酒店手续和交通。抵离日按剩余时间允许减少或取消景点和餐次。
 未填抵达地点则从酒店或第一项活动直接开始；未填离开地点则末站结束，绝不要求安排额外接驳。末项早于离开属于合法自由时间，无须填满。无住宿一日游无须酒店。有住宿先处理行李。用户确认的预订不可更改。
-仅核算目的地内费用。进出站、值机、酒店办理耗时是估算。未确认房价与服务政策不能当作已核实。
-逐日检查真实性和可达性。核对景点、酒店和推荐餐厅的高德名称、类别、坐标及来源；仅普通游玩日要求酒店闭环，抵离日核对实际起止地点。用餐地点是附近区域，允许到景点附近先吃饭再开始游览。推荐门店的步行往返已包含在当餐时长，门店自选。
+仅核算目的地内费用。costs.subtotal 是全团金额，costs.per_person 和 budget.total 是人均，金额按同行人数折算，不将人均与全团直接比较。进出站、值机、酒店办理耗时是估算。未确认房价与服务政策不能当作已核实。
+逐日检查真实性和可达性。核对景点、酒店和推荐餐厅的高德名称、类别、坐标及来源；仅普通游玩日要求酒店闭环，抵离日核对实际起止地点。用餐地点是附近区域，允许到景点附近先吃饭再开始游览。推荐门店按步行往返能否放入用餐时段筛选，门店自选，未加入主路线。
 查门票来源、开放时段、最晚入场、用餐时段和步行往返，识别错分馆、用商店代替景点、闭馆和公交站点缺失。
-照片只根据已通过的视觉校验标记核对，地图地点编号不能证明图像内容。天气必须对应行程日期。
+照片可缺省，无图不影响地点或行程有效性。只使用对应日期的预报，缺少预报不得推断天气或因此退回。
 有公开依据的票价与预算预留分别解读。房价、余房、临时营业变动等只有预留或待确认标签时，不应认成已核实的预订结果。
 只在确实违反明确要求、存在来源缺失或有可验证矛盾时退回。软偏好、无预报以及明确标记为估算或待确认的信息不单独构成违规。
 普通小雨或阵雨时默认可安排一处户外地点（无需点名）。只有安排两处时才要求均为用户点名且合计不超过90分钟。严重天气仅限室内。
@@ -85,6 +85,37 @@ def _explicit_count(inputs, days):
     return None
 
 
+def explicit_places(inputs, obj):
+    """将明确列举的地点保留到用户明确更改为止，避免模型在重排时遗漏原条件。"""
+    yes, no = list(obj["required"]), list(obj["excluded"])
+    only = False
+    for turn, raw in enumerate(inputs):
+        for clause in re.split(r"[，,。；;\n]",raw):
+            match=re.search(r"(?<!不)(必须去|一定要去|必去|只去|只保留|不要去|不去|排除|去掉|取消必去|取消排除)[:： ]*(.+)",clause)
+            if not match:
+                continue
+            action, terms=match.groups()
+            if action in ("只去","只保留"):
+                only=True
+            # 模型已准确分出名称时，避免按地名中的“和”字拆分。
+            pieces = [terms] if terms in yes+no else re.split(r"、|以及|(?<=..)和(?=.{2,})",terms)
+            for text in pieces:
+                name=re.split(r"(?:游玩|参观|游览|至少|停留|待满|玩\d|\d+小时|玩[一二两三四五]个?小时|[，,。]|再去)",text)[0].strip()
+                if not 2<=len(name)<=32 or re.search(r"一个|两个|景点|地方|室内|室外|户外|[几些类个处]|^\d+$|不要|或者|附近|最好|优先|必须|之前|之后",name):
+                    continue
+                if transit_name(name) or name in ("博物馆","公园","美术馆","商场","酒店","餐厅"):
+                    continue
+                target,other=(no,yes) if action in ("不去","不要去","排除","去掉","取消排除") else (yes,no)
+                if action.startswith("取消"):
+                    target[:]=[k for k in target if k!=name]
+                    continue
+                if turn:
+                    other[:]=[k for k in other if k!=name]
+                if not any(name in k or k in name for k in target):
+                    target.append(name)
+    obj.update(required=yes,excluded=no,only_required=only and bool(yes))
+
+
 def parse_intent(agent, request):
     inputs = [request.free_text_input or "", *request.revisions]
     if not request.journey and not any(t.strip() for t in inputs):
@@ -104,6 +135,7 @@ def parse_intent(agent, request):
         obj[key] = list(dict.fromkeys(t.strip() for t in (obj.get(key) or []) if isinstance(t, str)
                                       and t.strip() and any(t.strip() in line for line in inputs)))
     obj["required"] = [n for n in obj["required"] if not transit_name(n)]
+    explicit_places(inputs, obj)
     count = _explicit_count(inputs, request.travel_days)
     if count:
         obj["min_places"], obj["max_places"] = count
@@ -166,10 +198,12 @@ def candidates(request, forecast, rules, previous, *, extra_terms=None):
     if previous:
         terms += [a.name for d in previous.days for a in d.attractions]
     result = {}
+    failed = False
     for term in dict.fromkeys(terms):
         try:
             rows = search_amap_places(term, request.city, extensions="all")
-        except ValueError:
+        except (ValueError, TimeoutError):
+            failed = True
             continue
         for row in rows:
             name, kind = row.get("name"), row.get("type") or ""
@@ -187,6 +221,9 @@ def candidates(request, forecast, rules, previous, *, extra_terms=None):
                 continue
             result[name] = (priority, {"地点": name, "类别": kind, "检索词": term,
                                      "区域": row.get("adname") or "", "坐标": row.get("location") or ""})
+    if failed and not result and extra_terms is None:
+        from .amap_service import MapUnavailable
+        raise MapUnavailable("景点查询暂时不可用")
     return [place for _, place in sorted(result.values(), key=lambda row: row[0], reverse=True)]
 
 
@@ -207,7 +244,7 @@ def summary(plan):
             "景点": [{"名称": a.name, "高德名称": a.official_name, "高德编号": a.poi_id, "类别": a.poi_type,
                     "坐标": a.location.model_dump() if a.location else None, "地址": a.address, "时间": [a.visit_start, a.visit_end],
                     "开放": a.weekly_hours, "开放说明": a.hours_note, "开放公告": a.hours_source,
-                    "室内外": a.exposure, "门票预留": a.ticket_price, "门票说明": a.ticket_basis,
+                    "室内外": a.exposure, "门票参考价": a.ticket_price, "门票说明": a.ticket_basis,
                     "票价出处": a.ticket_source, "配图来源": a.photo_source, "照片核对": a.photo_verified}
                    for a in day.attractions],
             "用餐": [{"餐次": m.type, "时刻": m.start_time, "分钟": m.minutes, "金额预留": m.estimated_cost,
@@ -226,6 +263,8 @@ def audit(agent, request, plan, previous):
              "人均费用": plan.budget.model_dump(), "上版": summary(previous) if previous else None}
     if plan.journey:
         facts["目的地时间线"] = plan.journey
+        from datetime import date
+        facts["日期与星期"]={d.date:"星期"+"一二三四五六日"[date.fromisoformat(d.date).weekday()] for d in plan.days}
     agent.clear_history()
     verdict = json.loads(agent.run(json.dumps(facts, ensure_ascii=False), temperature=0,
                                    response_format={"type": "json_object"}, timeout=75))
@@ -266,14 +305,14 @@ def check_intent(plan):
     for day in plan.days:
         prefix = f"第{day.day_index+1}天"
         for item in day.attractions:
+            if rules.only_required and not any(matches_required(n,item.name) or matches_required(n,item.official_name) for n in rules.required):
+                plan.review_issues.append(f"{prefix}请只保留指定景点")
             if any(name_key(k) in name_key(item.name+item.official_name+item.poi_type) for k in rules.excluded):
                 plan.review_issues.append(f"{prefix}包含要求避开的{item.name}")
         for meal in day.meals:
             if food_conflict(meal.name, rules.avoid_food):
                 plan.review_issues.append(f"{prefix}餐食{meal.name}与忌口冲突")
-        window = plan.journey["windows"][day.day_index] if plan.journey else None
-        enough_time = not window or (window["允许景点"] and window["游览含市内交通可用分钟"] >= 180)
-        if rules.min_places and len(day.attractions) < rules.min_places and enough_time:
-            plan.review_issues.append(f"{prefix}少于要求的{rules.min_places}个地点")
+        if rules.min_places and len(day.attractions) < rules.min_places:
+            plan.review_issues.append(f"{prefix}少于要求的{rules.min_places}个地点，请延长停留或确认修改数量要求。")
         if rules.max_places and len(day.attractions) > rules.max_places:
-            plan.review_issues.append(f"{prefix}超过要求的{rules.max_places}个地点")
+            plan.review_issues.append(f"{prefix}超过要求的{rules.max_places}个地点，请减少景点或确认修改数量要求。")

@@ -17,6 +17,7 @@
     </div>
 
     <a-card class="form-card" :bordered="false">
+      <RecentTrips :disabled="loading" />
       <a-form
         :model="formData"
         layout="vertical"
@@ -123,6 +124,12 @@
             <span class="section-title">偏好设置</span>
           </div>
 
+          <a-form-item label="行程节奏" name="pace">
+            <a-radio-group v-model:value="formData.pace" button-style="solid">
+              <a-radio-button v-for="p in ['轻松', '适中', '充实']" :key="p" :value="p">{{ p }}</a-radio-button>
+            </a-radio-group>
+            <div class="form-hint">{{ formData.pace === '轻松' ? '少走几处，多留休息和自由时间。' : formData.pace === '充实' ? '时间允许时多安排顺路的景点。' : '兼顾游览、用餐与休息。' }}</div>
+          </a-form-item>
           <PartyFields v-model="journey" v-model:travelers="formData.travelers" />
           <a-row :gutter="24">
             <a-col :xs="24" :sm="8">
@@ -201,7 +208,7 @@
           >
             <template v-if="!loading">
               <span class="button-icon">🚀</span>
-              <span>开始规划我的旅行</span>
+              <span>{{ failed ? (revised ? '确认修改并重新规划' : '按原条件重试') : '开始规划我的旅行' }}</span>
             </template>
             <template v-else>
               <span>正在生成中...</span>
@@ -209,7 +216,12 @@
           </a-button>
         </a-form-item>
 
-        <a-alert v-if="planError" type="error" show-icon :message="planError" />
+        <a-alert v-if="planError" type="error" show-icon :message="planError">
+          <template v-if="failed" #description>
+            原条件已保留。需要调整时，请修改上方条件后重新提交。
+            <a-button type="link" @click="editConditions">修改条件</a-button>
+          </template>
+        </a-alert>
         <!-- 加载进度条 -->
         <a-form-item v-if="loading">
           <div class="loading-container">
@@ -233,6 +245,8 @@
 </template>
 
 <script setup lang="ts">
+import RecentTrips from './RecentTrips.vue'
+import { saveTrip } from '@/history'
 import JourneyFields from './JourneyFields.vue'
 import PartyFields from './PartyFields.vue'
 import { newJourney, cleanJourney, validateStay } from '@/journey'
@@ -259,6 +273,7 @@ const formData = reactive<TripFormState>({
   end_date: null,
   travel_days: 1,
   budget_limit: null,
+  pace: '适中',
   transportation: '公共交通',
   accommodation: '经济型酒店',
   travelers: [],
@@ -268,6 +283,10 @@ const formData = reactive<TripFormState>({
 
 const journey = ref(newJourney())
 const planError = ref('')
+const failed = ref('')
+const snapshot = () => JSON.stringify([formData,journey.value])
+const revised = computed(() => failed.value !== snapshot())
+const editConditions = () => document.querySelector('.form-card')?.scrollIntoView({behavior:'smooth'})
 const asForm = computed<TripFormData>(() => ({
   ...formData,
   start_date: formData.start_date?.format('YYYY-MM-DD') || '',
@@ -303,6 +322,7 @@ const handleSubmit = async () => {
   planError.value = validateStay(journey.value, asForm.value.start_date, asForm.value.end_date)
   if (planError.value) return
   const controller = new AbortController()
+  const submitted = snapshot()
   active = controller
   loading.value = true
   loadingProgress.value = 0
@@ -313,6 +333,7 @@ const handleSubmit = async () => {
     const requestData: TripFormData = {
       journey: cleanJourney(journey.value),
       city: formData.city,
+      pace: formData.pace,
       start_date: formData.start_date.format('YYYY-MM-DD'),
       end_date: formData.end_date.format('YYYY-MM-DD'),
       travel_days: formData.travel_days,
@@ -329,10 +350,13 @@ const handleSubmit = async () => {
       loadingStatus.value = text
     }, controller.signal)
     if (controller.signal.aborted) return
-    sessionStorage.setItem('tripPlan', JSON.stringify(plan))
+    if (!saveTrip(plan)) message.warning('已生成行程。本机存储不可用或空间不足，未保存到历史。')
     await router.push('/result')
   } catch (error: any) {
-    if (!controller.signal.aborted) planError.value = (error.message || '规划服务暂时不可用')
+    if (!controller.signal.aborted) {
+      failed.value = submitted
+      planError.value = error.message || '规划服务暂时不可用，请稍后重试。'
+    }
   } finally {
     active = undefined
     loading.value = false

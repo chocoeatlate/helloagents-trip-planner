@@ -1,0 +1,105 @@
+import test, { beforeEach } from 'node:test'
+import assert from 'node:assert/strict'
+import { saveTrip, readHistory, openTrip, currentTrip, deleteTrip } from '../src/history.ts'
+
+function storage() {
+  const entries = new Map()
+  return {
+    getItem: (key) => entries.get(key) ?? null,
+    setItem: (key, value) => entries.set(key, value),
+    removeItem: (key) => entries.delete(key),
+    entries,
+  }
+}
+beforeEach(() => {
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage() })
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: storage() })
+})
+function plan(city) {
+  const arrival = '2027-01-11T12:00',
+    departure = '2027-01-11T13:00'
+  const date = arrival.slice(0, 10)
+  return {
+    city,
+    start_date: date,
+    end_date: date,
+    weather_info: [],
+    adjustments: [],
+    original_request: {
+      city,
+      travel_days: 1,
+      travelers: [],
+      journey: { arrival_time: '12:00', departure_time: '13:00', people: 1 },
+    },
+    journey: {
+      arrival,
+      departure,
+      generated: arrival,
+      deadline: departure,
+      notes: [],
+      events: [],
+      costs: { lines: [], subtotal: 0, unknown: [] },
+    },
+    days: [{ date, legs: [], meals: [], attractions: [] }],
+  }
+}
+test('opens independent snapshots, avoids duplicates, and deletes one entry', () => {
+  const first = plan('苏州')
+  assert.equal(saveTrip(first), true)
+  first.days[0].date = 'changed'
+  assert.equal(saveTrip(plan('杭州')), true)
+  saveTrip(plan('杭州'))
+  const records = readHistory()
+  assert.equal(records.length, 2)
+  assert.equal(records[1].plan.days[0].date, '2027-01-11')
+  assert.ok(Date.parse(records[0].savedAt))
+  openTrip(records[1].plan)
+  assert.equal(currentTrip().city, '苏州')
+  assert.equal(deleteTrip(records[0].id), true)
+  assert.deepEqual(
+    readHistory().map((v) => v.plan.city),
+    ['苏州'],
+  )
+})
+test('keeps only the most recent eight', () => {
+  for (let n = 0; n < 12; n++) saveTrip(plan('城市' + n))
+  assert.equal(readHistory().length, 8)
+  assert.equal(readHistory().at(-1).plan.city, '城市4')
+})
+test('skips malformed records, invalid JSON and incompatible schema', () => {
+  saveTrip(plan('北京'))
+  const [key, raw] = [...localStorage.entries][0]
+  const list = JSON.parse(raw)
+  localStorage.setItem(key, JSON.stringify([null, {}, { ...list[0], plan: { days: null } }, ...list]))
+  assert.equal(readHistory().length, 1)
+  localStorage.setItem(key, '{')
+  assert.deepEqual(readHistory(), [])
+  localStorage.setItem(key, '{"future":true}')
+  assert.deepEqual(readHistory(), [])
+})
+test('quota failure preserves existing records and current plan', () => {
+  saveTrip(plan('西安'))
+  const fail = () => {
+    throw new DOMException('full', 'QuotaExceededError')
+  }
+  localStorage.setItem = fail
+  sessionStorage.setItem = fail
+  assert.equal(saveTrip(plan('大连')), false)
+  assert.equal(currentTrip().city, '大连')
+  assert.equal(readHistory()[0].plan.city, '西安')
+  localStorage.getItem = () => {
+    throw new Error('disabled')
+  }
+  assert.deepEqual(readHistory(), [])
+})
+test('a temporary read failure never overwrites previous trips', () => {
+  saveTrip(plan('成都'))
+  const read = localStorage.getItem
+  localStorage.getItem = () => {
+    throw new Error('unavailable')
+  }
+  assert.equal(saveTrip(plan('重庆')), false)
+  assert.equal(currentTrip().city, '重庆')
+  localStorage.getItem = read
+  assert.equal(readHistory()[0].plan.city, '成都')
+})

@@ -13,13 +13,16 @@
           allow-clear
       /></label>
     </div>
-    <p class="hint">填写车站、机场或客运码头可安排接驳。留空时，按所填时间开始或结束行程。</p>
+    <p class="hint">
+      按北京时间填写。抵达指到站或落地，离开指发车或起飞。填写车站、机场或客运码头后安排接驳，并估算进出站、安检或值机时间，具体以运营方要求为准。未填的一端只限定行程时间，不安排接驳。
+    </p>
     <div class="switches" v-if="form.start_date && form.start_date === form.end_date">
       <a-checkbox v-model:checked="j.no_stay">同日游，无需住宿</a-checkbox>
     </div>
     <section v-if="!j.no_stay">
-      <a-checkbox :checked="!!j.stay" @change="toggleStay">已预订酒店</a-checkbox>
+      <a-checkbox :checked="!!j.stay" @change="toggleStay">已有指定酒店</a-checkbox>
       <template v-if="j.stay">
+        <a-checkbox v-model:checked="j.stay.booked">已预订</a-checkbox>
         <div class="grid">
           <label>酒店全名<a-input v-model:value="j.stay.name" placeholder="请包含分店名" /></label>
           <label
@@ -54,6 +57,7 @@ function toggleStay() {
     ? null
     : {
         name: '',
+        booked: false,
         start: props.form.start_date,
         end: props.form.end_date,
         checkin: null,

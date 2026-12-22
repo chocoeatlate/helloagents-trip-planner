@@ -17,7 +17,7 @@ from ...models.schemas import (
 )
 from ...agents.trip_planner_agent import NoFeasiblePlan, get_trip_planner_agent
 from ...services.trip_inspector import ReviewError, TripInspector
-from ...models.journey import JourneyError
+from ...models.journey import JourneyError, ServiceUnavailable
 
 router = APIRouter(prefix="/trip", tags=["旅行规划"])
 _planner_lock = Lock()
@@ -37,6 +37,8 @@ def _revision(body: ReplanRequest):
     ):
         raise HTTPException(status_code=422, detail="原始城市或日期与当前行程不一致")
     request = original.model_copy(deep=True)
+    if body.pace is not None:
+        request.pace = body.pace
     if body.travelers is not None:
         request.travelers = body.travelers
     if body.journey:
@@ -63,6 +65,8 @@ def _generate(request, previous=None, progress=None):
         return TripPlanResponse(success=True, message="行程已生成", data=plan)
     except CancelledError:
         raise
+    except ServiceUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
     except JourneyError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     except (NoFeasiblePlan, ReviewError):
@@ -152,11 +156,14 @@ def review_trip(plan: TripPlan):
                 reviewed = get_trip_planner_agent().review_journey(plan)
         else:
             reviewed = TripInspector().review(plan)
+    except ServiceUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
     except JourneyError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     except ValueError:
         raise HTTPException(status_code=422, detail="暂时无法计算这条路线，请调整地点或时间。") from None
-    reviewed.adjustments.clear()
+    if not reviewed.journey:
+        reviewed.adjustments.clear()
     if reviewed.review_issues:
         reviewed.review_issues = ["请调整本次编辑后再保存，或取消编辑并重新规划。"]
     return TripPlanResponse(success=not reviewed.review_issues, data=reviewed)

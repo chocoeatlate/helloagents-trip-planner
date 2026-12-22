@@ -145,10 +145,12 @@ def _matching_places(city: str, name: str) -> list[tuple[int, dict]]:
     keywords = dict.fromkeys((name, _base_name(name), area))
     found: dict[str, tuple[int, dict]] = {}
     center = None
+    failed = False
     for keyword in keywords:
         try:
             places = _search_places(city, keyword)
         except ValueError:
+            failed = True
             continue
         if area != name and keyword == name:
             # 同名道路可跨区，按原商圈搜索结果的地理中位点区分同名路段。
@@ -162,6 +164,10 @@ def _matching_places(city: str, name: str) -> list[tuple[int, dict]]:
                 found.setdefault(poi.get("id") or poi["name"], (score, poi))
         if any(score == 5 and poi.get("photos") for score, poi in found.values()):
             break
+
+    if failed and not found:
+        from .amap_service import MapUnavailable
+        raise MapUnavailable("高德地点查询暂时不可用，请稍后重试。")
 
     def priority(match):
         score, place = match

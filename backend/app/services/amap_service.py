@@ -35,6 +35,10 @@ def get_amap_mcp_tool() -> MCPTool:
     return _amap_mcp_tool
 
 
+class MapUnavailable(ValueError):
+    """地图请求失败，与已获得响应但结果为空分开处理。"""
+
+
 def _amap_query(path: str, **params: str | int) -> dict:
     global _next_request
     # 地图和图片共用一个 Web 服务 Key，集中控制请求频率。
@@ -55,16 +59,18 @@ def _amap_query(path: str, **params: str | int) -> dict:
         except (requests.Timeout, requests.ConnectionError):
             if attempt == 0:
                 continue
-            raise ValueError("无法连接高德服务") from None
+            raise MapUnavailable("无法连接高德服务") from None
         except (requests.RequestException, ValueError):
-            raise ValueError("无法读取高德查询结果") from None
+            raise MapUnavailable("无法读取高德查询结果") from None
+        if not isinstance(data, dict):
+            raise MapUnavailable("高德返回数据异常")
         if data.get("status") == "1":
             return data
         if "QPS" not in str(data.get("info")):
-            raise ValueError("高德查询失败")
+            raise MapUnavailable("高德查询失败")
         if attempt < 2:
             time.sleep(attempt + 1)
-    raise ValueError("高德查询受 QPS 限制")
+    raise MapUnavailable("高德查询受 QPS 限制")
 
 
 def search_amap_places(

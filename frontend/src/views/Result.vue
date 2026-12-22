@@ -41,8 +41,12 @@
       :confirm-loading="regenerating" :closable="!regenerating" :mask-closable="!regenerating" :keyboard="!regenerating"
       :cancel-button-props="{ disabled: regenerating }" :ok-button-props="{ disabled: !changes.trim() && !draftJourney }" @ok="submitReplan">
       <p>城市和日期保持不变，可恢复上一版。</p>
+      <a-radio-group v-model:value="draftPace" :disabled="regenerating" button-style="solid" aria-label="行程节奏">
+        <a-radio-button v-for="p in ['轻松','适中','充实']" :key="p" :value="p">{{ p }}</a-radio-button>
+      </a-radio-group>
       <fieldset v-if="draftJourney && tripPlan?.original_request" :disabled="regenerating">
         <JourneyFields v-model="draftJourney" :form="tripPlan.original_request" />
+        <a-button v-if="!draftJourney.no_stay && !draftJourney.stay && tripPlan.hotel_nights" type="link" @click="useHotel">补充当前酒店的入住与寄存信息</a-button>
         <PartyFields v-model="draftJourney" v-model:travelers="draftTravelers" />
       </fieldset>
       <label for="changes">希望怎样调整</label>
@@ -98,6 +102,7 @@
                   <span class="info-value">{{ tripPlan.journey.arrival.replace('T', ' ') }} 至 {{ tripPlan.journey.departure.replace('T', ' ') }}</span>
                   <span class="cost-note">可通过“重新规划”调整行程</span>
                 </div>
+                <div class="cost-note" v-if="tripPlan.original_request?.pace">行程节奏 · {{ tripPlan.original_request.pace }}</div>
                 <div class="cost-note" v-if="tripPlan.original_request?.travelers?.length">同行 · {{ tripPlan.original_request.travelers.join('、') }}</div>
                 <div v-if="!tripPlan.journey" class="info-item">
                   <span class="info-label">📅 日期:</span>
@@ -368,7 +373,7 @@
                     <a :href="'https://uri.amap.com/marker?position=' + day.hotel.location.longitude + ',' + day.hotel.location.latitude + '&name=' + encodeURIComponent(day.hotel.name)"
                         target="_blank" rel="noopener noreferrer">在高德查看 ↗</a>
                   </a-descriptions-item>
-                  <a-descriptions-item label="预订">{{ tripPlan.original_request?.journey?.stay ? '用户已订，以订单为准' : '实际房价和余房待向门店确认' }}</a-descriptions-item>
+                  <a-descriptions-item label="预订">{{ day.hotel.type === '用户已订' ? '已预订，以订单为准' : '未预订，房价和余房待确认' }}</a-descriptions-item>
                   <a-descriptions-item :label="tripPlan.journey ? '每间每晚' : '人均每晚预估'">{{ day.hotel.estimated_cost == null ? '待核价' : '¥' + day.hotel.estimated_cost }}</a-descriptions-item>
                   <a-descriptions-item v-if="day.hotel.rating" label="评分">{{ day.hotel.rating }}⭐</a-descriptions-item>
                   <a-descriptions-item v-if="day.hotel.distance && !checking && !reviewError" label="选址参考" :span="2">{{ day.hotel.distance }}</a-descriptions-item>
@@ -399,7 +404,7 @@
                   </div>
                   <div v-else class="cost-note">附近暂无评分和时段合适的门店，可按自己的口味选择。</div>
                 </section>
-                <p class="cost-note">门店可自选，人均消费仅供参考。</p>
+                <p class="cost-note">餐厅仅供选择，未加入地图主路线。步行往返需从用餐时段内留出，未另加绕行时间。</p>
               </template>
             </a-collapse-panel>
           </a-collapse>
@@ -471,7 +476,8 @@ import JourneyFields from './JourneyFields.vue'
 import PartyFields from './PartyFields.vue'
 import JourneyResult from './JourneyResult.vue'
 import { cleanJourney, validateStay } from '@/journey'
-import type { DayPlan, JourneyInput, PhotoCredit, TripPlan } from '@/types'
+import { currentTrip, saveTrip, openTrip } from '@/history'
+import type { Pace, DayPlan, JourneyInput, PhotoCredit, TripPlan } from '@/types'
 
 const router = useRouter()
 const tripPlan = ref<TripPlan | null>(null)
@@ -486,9 +492,21 @@ const replanStatus = ref('')
 const replanProgress = ref(0)
 let activeReplan: AbortController | undefined
 
+const draftPace = ref<Pace>('适中')
 const draftTravelers = ref<string[]>([])
 const draftJourney = ref<JourneyInput>()
+const useHotel = () => {
+  const plan = tripPlan.value
+  const hotel = plan?.days.find(day => day.hotel)?.hotel
+  if (!hotel || !plan?.journey || !draftJourney.value) return
+  draftJourney.value.stay = {
+    name: hotel.name, booked: false, nightly: null, checkin: null, checkout: null,
+    start: plan.journey.checkin_day || plan.start_date, end: plan.journey.checkout_day || plan.end_date,
+    early_storage: false, late_storage: false, night_desk: false
+  }
+}
 const openReplan = () => {
+  draftPace.value = tripPlan.value?.original_request?.pace ?? '适中'
   const j = tripPlan.value?.original_request?.journey
   draftTravelers.value = [...(tripPlan.value?.original_request?.travelers ?? [])]
   draftJourney.value = j ? cleanJourney(j) : undefined
@@ -498,8 +516,12 @@ const openReplan = () => {
   replanning.value = true
 }
 
-const replacePlan = async (updated: TripPlan) => {
-  sessionStorage.setItem('tripPlan', JSON.stringify(updated))
+function persist(plan: TripPlan) {
+  if (!saveTrip(plan)) message.warning('已更新当前行程，但本机历史保存失败。')
+}
+const replacePlan = async (updated: TripPlan, restore = false) => {
+  if (restore) openTrip(updated)
+  else persist(updated)
   resetReview()
   map?.destroy()
   map = null
@@ -530,7 +552,7 @@ const submitReplan = async () => {
     const updated = await replanTrip(current, changes.value.trim() || '按最新的抵离、同行和住宿安排重新规划', newBudget.value, (percent, text) => {
       replanProgress.value = percent
       replanStatus.value = text
-    }, controller.signal, draftJourney.value ? cleanJourney(draftJourney.value) : undefined, draftTravelers.value)
+    }, controller.signal, draftJourney.value ? cleanJourney(draftJourney.value) : undefined, draftTravelers.value, draftPace.value)
     if (controller.signal.aborted || tripPlan.value !== current) return
     previousPlan.value = current
     await replacePlan(updated)
@@ -545,7 +567,7 @@ const submitReplan = async () => {
 }
 
 const restorePlan = async () => {
-  if (previousPlan.value) await replacePlan(previousPlan.value)
+  if (previousPlan.value) await replacePlan(previousPlan.value, true)
   previousPlan.value = null
 }
 const originalPlan = ref<TripPlan | null>(null)
@@ -556,14 +578,8 @@ const activeDays = ref<number[]>([0]) // 默认展开第一天
 let map: any = null
 
 onMounted(async () => {
-  const data = sessionStorage.getItem('tripPlan')
-  if (data) {
-    const saved: TripPlan = JSON.parse(data)
-    if (saved.journey && !saved.journey.arrival) {
-      message.info('请填写抵离时间后重新规划。')
-      await router.replace('/')
-      return
-    }
+  const saved = currentTrip()
+  if (saved) {
     if (saved.original_request?.journey) {
       saved.original_request.journey = cleanJourney(saved.original_request.journey)
     }
@@ -653,6 +669,7 @@ const scheduleReview = () => {
     try {
       const updated = await reviewTrip(plan)
       if (version !== revision) return
+      plan.adjustments = updated.adjustments
       plan.overall_suggestions = updated.overall_suggestions
       plan.journey = updated.journey
       plan.weather_info = updated.weather_info
@@ -697,7 +714,7 @@ const scheduleReview = () => {
 const saveChanges = () => {
   const plan = tripPlan.value
   if (!plan || checking.value || reviewError.value || plan.review_issues?.length) return
-  sessionStorage.setItem('tripPlan', JSON.stringify(plan))
+  persist(plan)
   editMode.value = false
   originalPlan.value = null
   message.success('修改已保存')
@@ -772,7 +789,7 @@ const loadAttractionPhotos = async () => {
   const results = await Promise.all(Array.from(unique.values(), async item => {
     const selection = item.photo_verified && item.photos?.length
       ? { photos: item.photos, credit: item.photo_credit }
-      : await getAttractionPhotos(plan.city, item.name).catch(() => ({ photos: [], credit: undefined }))
+      : item.photo_verified === false ? { photos: [], credit: undefined } : await getAttractionPhotos(plan.city, item.name).catch(() => ({ photos: [], credit: undefined }))
     return { name: item.name, ...selection }
   }))
   if (tripPlan.value !== plan) return
@@ -1086,6 +1103,12 @@ const exportAsPDF = async () => {
   }
 }
 
+const escapeMapText = (value: string) => {
+  const node = document.createElement('span')
+  node.textContent = value
+  return node.innerHTML
+}
+
 // 初始化地图
 const initMap = async () => {
   try {
@@ -1150,10 +1173,10 @@ const addAttractionMarkers = (AMap: any) => {
     const infoWindow = new AMap.InfoWindow({
       content: `
         <div style="padding: 10px;">
-          <h4 style="margin: 0 0 8px 0;">${attraction.name}</h4>
-          <p style="margin: 4px 0;"><strong>地址:</strong> ${attraction.address}</p>
+          <h4 style="margin: 0 0 8px 0;">${escapeMapText(attraction.name)}</h4>
+          <p style="margin: 4px 0;"><strong>地址:</strong> ${escapeMapText(attraction.address)}</p>
           <p style="margin: 4px 0;"><strong>游览时长:</strong> ${attraction.visit_duration}分钟</p>
-          <p style="margin: 4px 0;"><strong>描述:</strong> ${attraction.description}</p>
+          <p style="margin: 4px 0;"><strong>描述:</strong> ${escapeMapText(attraction.description)}</p>
           <p style="margin: 4px 0; color: #1890ff;"><strong>第${attraction.dayIndex + 1}天 景点${attraction.attrIndex + 1}</strong></p>
         </div>
       `,

@@ -320,6 +320,8 @@ class MultiAgentTripPlanner:
                 clean[key] = [take_fields(row, fields) for row in rows]
             for attraction in clean["attractions"]:
                 attraction["description"] = ""
+                if request.journey:
+                    attraction["ticket_price"] = None  # 目的地行程由程序按地点和日期核价。
             draft["days"].append(clean)
         plan = TripPlan.model_validate(draft)
         if (plan.city.strip().removesuffix("市") != request.city.removesuffix("市")

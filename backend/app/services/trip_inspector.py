@@ -7,13 +7,12 @@ from itertools import permutations, combinations
 from math import comb
 
 from ..models.schemas import Budget, DayPlan, Hotel, TripPlan, TripRequest
-from .amap_service import get_amap_service, parse_amap_location
+from .amap_service import MapUnavailable, get_amap_service, parse_amap_location, weekly_hours
 from .attraction_photos import find_attraction_place, select_attraction_photos
 from .trip_routes import meters, travel_leg
 from .ticket_prices import UncertainPrice, check_ticket_prices
 from .hotel_selection import proximity, recommend_hotels
 from .dining import attach_dining
-from .amap_service import weekly_hours
 from .timetable import (
     FULL_DAY, HALF_DAY, MEAL_MINUTES, schedule, exposure, hours_for, weather_level,
     published_hours, needs_verified_hours, light_rain, suitable_evening, full_program,
@@ -49,14 +48,14 @@ def verified_place(city: str, name: str, include_photos: bool) -> dict:
         raise ReviewError(f"{name}为交通设施，请改选当地代表性游览点")
     poi = find_attraction_place(city, name)
     if not poi or not poi.get("id"):
-        raise ReviewError(f"{name}未匹配到当地高德 POI")
+        raise ReviewError(f"{name}暂未匹配到当地景点，请核对城市和景点全名，或稍后重试")
     if re.search(r"暂停(?:开放|营业)|暂时闭馆|已关闭|永久关闭", poi.get("name", "")):
-        raise ReviewError(f"高德显示{name}暂停开放")
+        raise ReviewError(f"高德标注{name}暂停开放，请核对场馆公告或更换日期")
     if not sight_score(poi, area=bool(re.search(r"商圈[)）]?$", name.strip())), shopping=True):
         raise ReviewError(f"{name}的高德分类不适合作为景点，请选择有游览价值的地标")
     location = parse_amap_location(poi.get("location"))
     if not location:
-        raise ReviewError(f"{name}没有有效坐标")
+        raise ReviewError(f"{name}暂未查到有效坐标，请核对景点全名或稍后重试")
     details = dict(location=location, poi_id=poi["id"], address=poi.get("name") or name)
     if re.search(r"商圈[)）]?$", name.strip()):
         details["category"] = "公共商圈"
@@ -74,11 +73,16 @@ def verified_place(city: str, name: str, include_photos: bool) -> dict:
         parts = [part for part in (poi.get("cityname"), poi.get("adname")) if isinstance(part, str)]
         details["address"] = "".join(part for part in parts if part not in address) + address
     if include_photos:
-        selection = select_attraction_photos(city, name)
-        if not selection.urls:
-            raise ReviewError(f"{name}暂无可核对的照片")
-        details.update(photos=list(selection.urls), image_url=selection.urls[0], photo_verified=True,
-                       photo_source=selection.source, photo_credit=selection.credit)
+        try:
+            selection = select_attraction_photos(city, name)
+        except Exception:
+            # 图片服务与地点核验独立，图片不可用时不影响行程。
+            selection = None
+        if selection and selection.urls and selection.source in ("amap", "unsplash"):
+            details.update(photos=list(selection.urls), image_url=selection.urls[0], photo_verified=True,
+                           photo_source=selection.source, photo_credit=selection.credit)
+        else:
+            details.update(photos=[], image_url=None, photo_verified=False, photo_source=None, photo_credit=None)
     return details
 
 
@@ -124,10 +128,14 @@ def verify_deliverable(plan: TripPlan) -> None:
                 raise ReviewError(f"{day.date}公交路段缺少出发时刻、线路、站点或票价")
         for sight in day.attractions:
             if not (sight.poi_id and sight.location and sight.official_name and sight.poi_type
-                    and sight.photo_verified and sight.photos and sight.image_url in sight.photos
-                    and sight.photo_source in ("amap", "unsplash") and sight.ticket_basis
+                    and sight.ticket_basis
                     and sight.visit_start and sight.visit_end):
-                raise ReviewError(f"{sight.name}缺少可核对的地点、照片、时间或费用说明")
+                raise ReviewError(f"{sight.name}缺少可核对的地点、时间或费用说明")
+            if (sight.image_url or sight.photos) and not (
+                sight.photo_verified and sight.image_url in (sight.photos or []) and sight.photo_source in ("amap", "unsplash")
+            ):
+                sight.photos, sight.image_url, sight.photo_verified = [], None, False
+                sight.photo_source = sight.photo_credit = None
         for meal in day.meals:
             if not meal.start_time or not meal.area:
                 raise ReviewError(f"{day.date}缺少可定位的用餐安排")
@@ -293,6 +301,8 @@ class TripInspector:
         if key not in self.legs:
             try:
                 self.legs[key] = travel_leg(city, a, b, mode, travel_date, departure) if departure else travel_leg(city, a, b, mode, travel_date)
+            except MapUnavailable:
+                raise
             except ValueError:
                 self.legs[key] = None
         return self.legs[key]
@@ -307,7 +317,7 @@ class TripInspector:
             yield from combinations(items, size)
             return
         # 大行程只比较有限的删点方案，避免枚举指数级子集。
-        for cost in (lambda a: a.visit_duration, lambda a: a.ticket_price, lambda a: 0):
+        for cost in (lambda a: a.visit_duration, lambda a: a.ticket_price if a.ticket_price is not None else float("inf"), lambda a: 0):
             chosen = sorted(items, key=lambda a: (a.poi_id not in self.required_ids, cost(a)))[:size]
             yield tuple(a for a in items if a in chosen)
 

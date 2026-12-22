@@ -32,7 +32,7 @@ export interface Attraction {
   poi_id?: string
   custom_address?: boolean
   image_url?: string
-  ticket_price?: number
+  ticket_price?: number | null
   ticket_basis?: string
   ticket_source?: string | null
 }
@@ -154,7 +154,10 @@ export interface TripPlan {
   review_issues: string[]
 }
 
+export type Pace = '轻松' | '适中' | '充实'
+
 export interface TripFormData {
+  pace?: Pace
   journey?: JourneyInput | null
   city: string
   start_date: string
@@ -186,7 +189,7 @@ export interface JourneyInput {
   guests: number
   rooms: number
   stay: null | {
-    name: string, start: string, end: string, nightly?: number | null, checkin: string | null, checkout: string | null,
+    name: string, start: string, end: string, booked?: boolean, nightly?: number | null, checkin: string | null, checkout: string | null,
     early_storage: boolean, late_storage: boolean, night_desk: boolean
   }
 }
@@ -204,6 +207,7 @@ export interface JourneyResult {
   deadline: string
   sightseeing_until: string
   notes: string[]
+  explanations?: string[]
   windows: {本地开始:string,本地截止:string,允许景点:boolean}[]
   events: {start: string,end: string,title: string,basis: string,leg?: TravelLeg}[]
   generated: string

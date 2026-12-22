@@ -19,9 +19,13 @@ def validate_travelers(travelers: list[Traveler], people: int):
         raise ValueError("结伴出行请填写至少 2 人")
 
 
+Pace = Literal["轻松", "适中", "充实"]
+
+
 class TripRequest(BaseModel):
     """旅行规划请求"""
     journey: JourneyInput | None = None
+    pace: Pace = Field("适中", description="行程节奏")
     city: str = Field(..., description="目的地城市", example="北京")
     start_date: str = Field(..., description="抵达日期 YYYY-MM-DD", example="2025-06-01")
     end_date: str = Field(..., description="离开日期 YYYY-MM-DD", example="2025-06-03")
@@ -124,7 +128,7 @@ class Attraction(BaseModel):
     photo_source: Optional[str] = None
     photo_verified: bool = False
     photo_credit: Optional[PhotoCredit] = None
-    ticket_price: int = Field(ge=0, description="门票价格(元)，免费请填0")
+    ticket_price: int | None = Field(None, ge=0, description="人均门票参考价，未核价为 null")
     ticket_basis: str = ""
     ticket_source: str | None = None
     official_name: str = ""
@@ -265,6 +269,7 @@ class Budget(BaseModel):
 
 
 class Constraints(BaseModel):
+    only_required: bool = False
     required: list[str] = Field(default_factory=list)
     excluded: list[str] = Field(default_factory=list)
     avoid_food: list[str] = Field(default_factory=list)
@@ -291,6 +296,7 @@ class TripPlan(BaseModel):
 
 
 class ReplanRequest(BaseModel):
+    pace: Pace | None = None
     travelers: list[Traveler] | None = None
     plan: TripPlan
     journey: JourneyInput | None = None

@@ -1,5 +1,5 @@
 import axios from 'axios'
-import type { JourneyInput, PhotoCredit, TripFormData, TripPlan, TripPlanResponse } from '@/types'
+import type { Pace, JourneyInput, PhotoCredit, TripFormData, TripPlan, TripPlanResponse } from '@/types'
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'
 
@@ -75,8 +75,8 @@ export function generateTripPlan(form: TripFormData, onProgress: ProgressHandler
 }
 
 export function replanTrip(plan: TripPlan, changes: string, budget: number | null,
-                           onProgress: ProgressHandler, signal: AbortSignal, journey?: JourneyInput, travelers?: string[]) {
-  return streamPlan('replan', { plan, changes, budget_limit: budget, journey, travelers }, onProgress, signal)
+                           onProgress: ProgressHandler, signal: AbortSignal, journey?: JourneyInput, travelers?: string[], pace?: Pace) {
+  return streamPlan('replan', { plan, changes, budget_limit: budget, journey, travelers, pace }, onProgress, signal)
 }
 
 /**

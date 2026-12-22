@@ -69,9 +69,7 @@ def alternative_plans(request, rules, forecast, catalog, unavailable=None, *, wi
     targets = [max(rules.min_places or 1, 3 if i+1 not in half and full_program(request, rules) else 1)
                for i in range(len(dates))]
     if windows is not None:
-        targets = [max(rules.min_places or 1, 3 if full_program(request,rules) and
-                   (w.normal or capacity[i] >= 390) else 1) if capacity[i] else 0
-                   for i,w in enumerate(windows)]
+        targets = [max(1, rules.min_places or 0) if value >= 120 else 0 for value in capacity]
     if len(points) < sum(targets):
         return
     seen = set()

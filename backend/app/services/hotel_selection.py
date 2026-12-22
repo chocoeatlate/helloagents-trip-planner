@@ -38,6 +38,7 @@ def _catalog(plan: TripPlan, preference: str, center: Location | None):
             anchors.append(point)
 
     places = {}
+    failed = False
     def collect(rows):
         for row in rows:
             name, kind = row.get("name"), row.get("type") or ""
@@ -67,19 +68,24 @@ def _catalog(plan: TripPlan, preference: str, center: Location | None):
         try:
             collect(nearby_places(plan.city, anchor, "100100|100200", 4000))
         except ValueError:
+            failed = True
             continue
     # 补足指定档次和低价备选，偏远景点周围可能无法取得酒店。
     for keyword in dict.fromkeys([preference, "经济型酒店", "青年旅舍"]):
         try:
             collect(nearby_places(plan.city, middle, "100000", 7000, keyword))
         except ValueError:
-            pass
+            failed = True
     if len(places) < 5:
         for keyword in [preference, "酒店"]:
             try:
                 collect(search_amap_places(keyword, plan.city, extensions="all"))
             except ValueError:
+                failed = True
                 continue
+    if failed and not places:
+        from .amap_service import MapUnavailable
+        raise MapUnavailable("酒店查询暂时不可用")
     ranked = sorted(places.values(), key=lambda item: -item[0])
     patterns = {
         "豪华酒店": "豪华|五星|度假酒店",

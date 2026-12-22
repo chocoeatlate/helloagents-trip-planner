@@ -6,7 +6,7 @@ from math import asin, ceil, cos, isfinite, radians, sin, sqrt
 from time import monotonic
 
 from ..models.schemas import Attraction, Hotel, Location, TravelLeg
-from .amap_service import get_amap_service
+from .amap_service import MapUnavailable, get_amap_service
 
 
 def meters(a: Location, b: Location) -> float:
@@ -45,6 +45,7 @@ def travel_leg(city: str, left: Attraction | Hotel, right: Attraction | Hotel, t
     elif mode == "walking" and transport == "混合":
         modes.append("transit")
     at = departure or ("09:00" if isinstance(left, Hotel) else "17:00" if isinstance(right, Hotel) else "13:00")
+    failed = False
     for method in modes:
         try:
             route = _road(city, (a.longitude, a.latitude), (b.longitude, b.latitude),
@@ -58,9 +59,13 @@ def travel_leg(city: str, left: Attraction | Hotel, right: Attraction | Hotel, t
             if method == "walking" and transport == "混合" and route.distance > 1800:
                 continue
             break
+        except MapUnavailable:
+            failed = True
         except (ValueError, KeyError, TypeError, IndexError):
             continue
     else:
+        if failed:
+            raise MapUnavailable("高德路线服务暂时不可用，请稍后重试。")
         raise ValueError(f"未查到{left.name}到{right.name}的{transport}路线")
     km = route.distance / 1000
     if method == "walking":
