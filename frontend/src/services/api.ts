@@ -1,5 +1,5 @@
 import axios from 'axios'
-import type { Preferences, Pace, JourneyInput, PhotoCredit, TripFormData, TripPlan, TripPlanResponse } from '@/types'
+import type { Preferences, Pace, HubPrompt, JourneyInput, PhotoCredit, TripFormData, TripPlan, TripPlanResponse } from '@/types'
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'
 
@@ -19,7 +19,7 @@ const stages = {
 } as const
 
 type ProgressHandler = (percent: number, text: string) => void
-type PlanEvent = { stage?: keyof typeof stages, result?: TripPlanResponse, error?: string }
+type PlanEvent = { hub?: HubPrompt, stage?: keyof typeof stages, result?: TripPlanResponse, error?: string }
 
 async function streamPlan(
   action: 'plan' | 'replan', payload: object, onProgress: ProgressHandler, signal: AbortSignal
@@ -34,6 +34,7 @@ async function streamPlan(
 
   if (!response.ok || !response.body) {
     const data = await response.json().catch(() => null)
+    if (data?.detail?.hub) throw Object.assign(new Error(data.detail.message), { hub: data.detail.hub })
     throw new Error(response.status === 422 ? inputError(data?.detail) : unavailable)
   }
   const reader = response.body.getReader()
@@ -53,7 +54,7 @@ async function streamPlan(
         } catch {
           throw new Error(unavailable)
         }
-        if (event.error) throw new Error(event.error)
+        if (event.error) throw Object.assign(new Error(event.error), { hub: event.hub })
         if (event.stage && stages[event.stage]) {
           const { percent, text } = stages[event.stage]
           onProgress(percent, text)

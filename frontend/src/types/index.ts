@@ -191,7 +191,24 @@ export interface TripPlanResponse {
 }
 
 
+export interface HubPrompt {
+  field: 'arrival' | 'departure'
+  query: string
+  options: { id: string; name: string; category: string; address: string }[]
+}
+
+export interface HotelPolicy {
+  hotel_id: string
+  before_checkin: boolean
+  after_checkout: boolean
+  checkin?: string | null
+  checkout?: string | null
+}
+
 export interface JourneyInput {
+  arrival_id?: string
+  departure_id?: string
+  policy?: HotelPolicy | null
   arrival_time: string
   departure_time: string
   arrival_place: string

@@ -79,7 +79,7 @@ class TripRequest(BaseModel):
     def same_day(cls,data):
         if isinstance(data,dict) and data.get('start_date') and data['start_date']==data.get('end_date'):
             journey=data.get('journey')
-            if isinstance(journey,dict) and 'no_stay' not in journey:
+            if isinstance(journey,dict):
                 return {**data,"journey":{**journey,"no_stay":True}}
         return data
 

@@ -1,23 +1,24 @@
 """旅行规划API路由"""
 
 import asyncio
-from concurrent.futures import CancelledError
 import json
 import logging
+from concurrent.futures import CancelledError
 from threading import Event, Lock
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
+
+from ...agents.trip_planner_agent import NoFeasiblePlan, get_trip_planner_agent
+from ...models.journey import HubSelection, JourneyError, ServiceUnavailable
 from ...models.schemas import (
     DestinationRequest,
+    ReplanRequest,
     TripPlan,
     TripPlanResponse,
-    ReplanRequest,
     validate_travelers,
 )
-from ...agents.trip_planner_agent import NoFeasiblePlan, get_trip_planner_agent
 from ...services.trip_inspector import ReviewError, TripInspector
-from ...models.journey import JourneyError, ServiceUnavailable
 
 router = APIRouter(prefix="/trip", tags=["旅行规划"])
 _planner_lock = Lock()
@@ -33,22 +34,28 @@ def _revision(body: ReplanRequest):
     if not original or not body.changes.strip():
         raise HTTPException(status_code=422, detail="需要原始旅行条件和具体修改要求")
     if (original.city, original.start_date, original.end_date) != (
-        body.plan.city, body.plan.start_date, body.plan.end_date
+        body.plan.city,
+        body.plan.start_date,
+        body.plan.end_date,
     ):
         raise HTTPException(status_code=422, detail="原始城市或日期与当前行程不一致")
     request = original.model_copy(deep=True)
     if body.pace is not None:
         request.pace = body.pace
     for field in ("travelers", "custom", "transportation", "accommodation", "preferences"):
-        if getattr(body,field) is not None:
-            setattr(request,field,getattr(body,field))
+        if getattr(body, field) is not None:
+            setattr(request, field, getattr(body, field))
     if body.journey:
         request.journey = body.journey
     if request.journey:
         try:
             if request.transportation == "其他" and not request.custom.transportation:
                 raise ValueError("请填写其他市内交通方式")
-            if request.accommodation == "其他" and not request.journey.no_stay and not request.custom.accommodation:
+            if (
+                request.accommodation == "其他"
+                and not request.journey.no_stay
+                and not request.custom.accommodation
+            ):
                 raise ValueError("请填写其他住宿偏好")
             validate_travelers(request.travelers, request.journey.people)
             request.journey.bounds(request.start_date, request.end_date)
@@ -70,6 +77,8 @@ def _generate(request, previous=None, progress=None):
         return TripPlanResponse(success=True, message="行程已生成", data=plan)
     except CancelledError:
         raise
+    except HubSelection as exc:
+        raise HTTPException(status_code=422, detail={"message": str(exc), "hub": exc.hub}) from None
     except ServiceUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from None
     except JourneyError as exc:
@@ -114,7 +123,11 @@ async def _events(request, previous=None):
         except CancelledError:
             return
         except HTTPException as error:
-            terminal = {"error": error.detail}
+            terminal = (
+                {"error": error.detail["message"], "hub": error.detail["hub"]}
+                if isinstance(error.detail, dict) and "hub" in error.detail
+                else {"error": error.detail}
+            )
         except Exception:
             terminal = {"error": _UNAVAILABLE}
         if not stopped.is_set():
@@ -137,8 +150,11 @@ async def _events(request, previous=None):
 
 
 def _stream(request, previous=None):
-    return StreamingResponse(_events(request, previous), media_type="application/x-ndjson",
-                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+    return StreamingResponse(
+        _events(request, previous),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.post("/plan/stream", summary="生成行程并返回实际进度")
@@ -151,7 +167,9 @@ def replan_stream(body: ReplanRequest):
     return _stream(_revision(body), body.plan)
 
 
-@router.post("/review", response_model=TripPlanResponse, summary="按编辑后的顺序重新核算路线、花费和时间")
+@router.post(
+    "/review", response_model=TripPlanResponse, summary="按编辑后的顺序重新核算路线、花费和时间"
+)
 def review_trip(plan: TripPlan):
     try:
         if plan.original_request and plan.original_request.journey:
@@ -174,28 +192,20 @@ def review_trip(plan: TripPlan):
     return TripPlanResponse(success=not reviewed.review_issues, data=reviewed)
 
 
-@router.get(
-    "/health",
-    summary="健康检查",
-    description="检查旅行规划服务是否正常"
-)
+@router.get("/health", summary="健康检查", description="检查旅行规划服务是否正常")
 def health_check():
     """健康检查"""
     try:
         # 检查Agent是否可用
         with _planner_lock:
             agent = get_trip_planner_agent()
-        
+
         return {
             "status": "healthy",
             "service": "trip-planner",
             "agent_name": agent.planner_agent.name,
             "reviewer": agent.reviewer_agent.name,
-            "model": agent.llm.model
+            "model": agent.llm.model,
         }
-    except Exception as e:
-        raise HTTPException(
-            status_code=503,
-            detail="规划服务暂时不可用"
-        )
-
+    except Exception:
+        raise HTTPException(status_code=503, detail="规划服务暂时不可用")

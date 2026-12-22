@@ -13,7 +13,12 @@ from .travel_needs import GROUPS
 def proximity(point: Location, days: list[DayPlan], center: Location | None) -> tuple[float, str]:
     """直线距离用于门店初筛。真实往返时间、路费仍由路线接口核算。"""
     distances = [meters(point, a.location) for d in days for a in d.attractions]
-    ends = [meters(point, a.location) for d in days for a in (d.attractions[0], d.attractions[-1])]
+    ends = [meters(point, a.location) for d in days if d.attractions for a in (d.attractions[0], d.attractions[-1])]
+    if not distances:
+        if center:
+            distance=meters(point,center)
+            return 1/(1+distance/3000),f"距城市行政中心约 {distance/1000:.1f} 公里"
+        return 0.0,"按抵离接驳选址"
     close = sum(m <= 3000 for m in distances)
     # 近距离覆盖占主导。使用平滑衰减，避免偏远的单个景区把酒店拉离市区。
     def near(values):
@@ -28,8 +33,12 @@ def proximity(point: Location, days: list[DayPlan], center: Location | None) -> 
     return score, note
 
 
-def _catalog(plan: TripPlan, preference: str, center: Location | None):
+def _catalog(plan: TripPlan, preference: str, center: Location | None, hubs=()):
     points = [a.location for day in plan.days for a in day.attractions]
+    if not points:
+        points=list(hubs) or ([center] if center else [])
+    if not points:
+        raise ValueError("景点周边暂时无法定位")
     middle = Location(longitude=median(p.longitude for p in points), latitude=median(p.latitude for p in points))
     dense = max(points, key=lambda p: proximity(p, plan.days, center)[0])
     anchors = [dense]
@@ -50,6 +59,8 @@ def _catalog(plan: TripPlan, preference: str, center: Location | None):
             if not point:
                 continue
             score, note = proximity(point, plan.days, center)
+            if hubs:
+                score+=0.12*sum(1/(1+meters(point,hub)/5000) for hub in hubs)/len(hubs)
             req = plan.original_request
             if req:
                 if (req._profile.gentle or "有老人" in req.travelers or "亲子" in req.travelers) and re.search("青旅|青年旅舍|床位|胶囊", name):
@@ -59,8 +70,8 @@ def _catalog(plan: TripPlan, preference: str, center: Location | None):
                 if any(t in name+kind for t in req._profile.hotels):
                     score+=0.27
                 if req._profile.gentle or "有老人" in req.travelers or "亲子" in req.travelers:
-                    first_last = [meters(point, a.location) for d in plan.days for a in (d.attractions[0], d.attractions[-1])]
-                    score += 0.20 / (1 + max(first_last)/1800)
+                    first_last = [meters(point, a.location) for d in plan.days if d.attractions for a in (d.attractions[0], d.attractions[-1])]
+                    score += 0.20 / (1 + max(first_last,default=0)/1800)
             info = row.get("biz_ext")
             rating = str(info.get("rating") or "") if isinstance(info, dict) else ""
             address = "".join(s for s in (row.get("adname"), row.get("address")) if isinstance(s, str))
@@ -112,7 +123,8 @@ def recommend_hotels(plan: TripPlan, request: TripRequest, agent, boundaries=Non
         center = city_center(plan.city)
     except ValueError:
         center = None
-    rows = _catalog(plan, request.accommodation, center)
+    hubs=[Location(**p["location"]) for key in ("arrival_place","departure_place") if (p:=(boundaries or {}).get(key))]
+    rows = _catalog(plan, request.accommodation, center,hubs)
     if not rows:
         raise ValueError("景点周边和市区都未找到可定位的住宿，请调整住宿偏好或稍后重试")
     prompt = {

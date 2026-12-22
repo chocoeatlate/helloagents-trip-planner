@@ -46,7 +46,9 @@
         <a-radio-button v-for="p in ['轻松','适中','充实']" :key="p" :value="p">{{ p }}</a-radio-button>
       </a-radio-group>
       <fieldset v-if="draftJourney && tripPlan?.original_request" :disabled="regenerating">
-        <JourneyFields v-model="draftJourney" :form="tripPlan.original_request" />
+        <JourneyFields v-model="draftJourney" :form="tripPlan.original_request"
+          :hub="replanHub" :hotel="legacyHotel ? undefined : tripPlan.days.find(d => d.hotel)?.hotel"
+          @resolved="replanError = ''" />
         <PreferenceFields v-model="draftJourney" :settings="draftPreferences" />
       </fieldset>
       <label for="changes">希望怎样调整</label>
@@ -476,7 +478,7 @@ import PreferenceFields from './PreferenceFields.vue'
 import JourneyResult from './JourneyResult.vue'
 import { cleanJourney, validateStay, preferences, preparePreferences, checkPreferences, legPrice, routeCost } from '@/journey'
 import { currentTrip, saveTrip, openTrip } from '@/history'
-import type { Pace, DayPlan, JourneyInput, PhotoCredit, TripPlan } from '@/types'
+import type { Pace, DayPlan, HubPrompt, JourneyInput, PhotoCredit, TripPlan } from '@/types'
 
 const router = useRouter()
 const tripPlan = ref<TripPlan | null>(null)
@@ -487,6 +489,7 @@ const newBudget = ref<number | null>(null)
 const replanning = ref(false)
 const regenerating = ref(false)
 const replanError = ref('')
+const replanHub = ref<HubPrompt>()
 const replanStatus = ref('')
 const replanProgress = ref(0)
 let activeReplan: AbortController | undefined
@@ -506,6 +509,7 @@ const openReplan = () => {
   draftJourney.value = j ? cleanJourney(j) : undefined
   changes.value = ''
   newBudget.value = tripPlan.value?.budget_limit ?? null
+  replanHub.value = undefined
   replanError.value = ''
   replanning.value = true
 }
@@ -541,6 +545,7 @@ const submitReplan = async () => {
   replanProgress.value = 0
   replanStatus.value = '正在准备行程'
   regenerating.value = true
+  replanHub.value = undefined
   replanError.value = ''
   try {
     const updated = await replanTrip(current, changes.value.trim() || '按最新抵离时间、同行、交通、住宿和旅行偏好重新规划', newBudget.value, (percent, text) => {
@@ -553,7 +558,10 @@ const submitReplan = async () => {
     replanning.value = false
     message.success('行程已更新')
   } catch (error: any) {
-    if (!controller.signal.aborted) replanError.value = error.message + ' 原行程已保留。'
+    if (!controller.signal.aborted) {
+      replanHub.value = error.hub
+      replanError.value = (error.message || '规划暂时不可用，请重试。') + ' 原行程已保留。'
+    }
   } finally {
     activeReplan = undefined
     regenerating.value = false

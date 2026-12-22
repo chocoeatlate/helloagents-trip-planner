@@ -1,11 +1,12 @@
 """用高德核对用户指定的目的地端点，计算市内接驳与可用时间。"""
 
 import re
+import unicodedata
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 
-from ..models.journey import JourneyError, ServiceUnavailable
+from ..models.journey import HubSelection, JourneyError, ServiceUnavailable
 from ..models.schemas import Hotel, Location
 from .amap_service import (
     MapUnavailable,
@@ -56,60 +57,154 @@ class Point:
 
 
 def normal(text):
-    return re.sub(r"[\s()（）·-]", "", text)
+    return re.sub(r"[\s()（）·,，。-]", "", unicodedata.normalize("NFKC", text)).strip()
 
 
-def locate(city, name, purpose):
+def hub_query(text):
+    text = normal(text)
+    text = re.sub(r"^(?:我(?:们)?(?:会|要|将)?|从(?!化)|到达|抵达|到|在|离开|前往)+", "", text)
+    text = re.sub(r"(?:下车|出发|上车|到达|抵达|落地|起飞|出站|进站|乘车|离开)$", "", text)
+    text = re.sub(r"(?:航站楼)?[Tt](\d+)(?:号?航站楼)?$", r"\1号航站楼", text)
+    text = re.sub(
+        r"([一二三四五六七八九])号?航站楼$",
+        lambda m: str("一二三四五六七八九".index(m[1]) + 1) + "号航站楼",
+        text,
+    )
+    text = re.sub(r"(?<=\d)航站楼$", "号航站楼", text)
+    return (
+        re.sub(r"(?:火车|高铁|动车|铁路)站$", "站", text)
+        if not re.fullmatch("(火车|高铁|动车|铁路)站", text)
+        else text
+    )
+
+
+def hub_type(row):
+    label = row["name"]
+    codes = set(str(row.get("typecode", "")).split("|"))
+    if re.search(
+        "地铁站|公交站|停车|换乘通道|售票|进站口|出站口|入口|出口|上客点|下客点|到达层|出发层|货运|营业厅|候车室",
+        label,
+    ):
+        return None
+    if "150200" in codes:
+        return "火车站"
+    if codes & {"150100", "150104"}:
+        return "机场"
+    if "150400" in codes:
+        return "长途汽车站"
+    if "150301" in codes or ("150300" in codes and re.search("客运|渡口|轮渡|邮轮|客轮", label)):
+        return "客运码头"
+    return None
+
+
+def hub_key(text, city, category):
+    result = hub_query(text).replace("国际机场", "机场")
+    if category == "机场":
+        result = re.sub(r"机场(?=\d+号航站楼$)", "", result)
+    if category == "火车站":
+        result = result.removesuffix("站")
+    return result.removeprefix(city) if result != city else result
+
+
+def locate(city, name, purpose, selected=""):
     city = city.removesuffix("市")
-    if not name.strip():
-        raise JourneyError("缺少" + purpose + "名称。")
-    if purpose != "酒店":
-        name = re.sub(r"[Tt](\d+)(?:航站楼)?$", r"\1号航站楼", name.strip())
-    rows = search_amap_places(name, city, extensions="all")
-    matches = {}
-    for row in rows:
-        pos = parse_amap_location(row.get("location"))
-        label, kind = row.get("name"), row.get("type") or ""
-        if not (pos and same_city(row, city) and row.get("id") and isinstance(label, str)):
-            continue
-        if re.search("停业|暂停|关闭|在建|施工中|建设中", label):
-            continue
-        codes = str(row.get("typecode", "")).split("|")
-        if purpose == "酒店":
-            category = "酒店"
-        elif "150200" in codes:
-            category = "火车站"
-        elif {"150100", "150104"}.intersection(codes):
-            category = "机场"
-        elif "150400" in codes:
-            category = "长途汽车站"
-        elif "150301" in codes or ("150300" in codes and re.search("客运|渡口|轮渡|客轮|邮轮", label)):
-            category = "客运码头"
-        else:
-            continue
-        if purpose == "酒店" and ("住宿服务" not in kind or re.search("停车场|入口|接待处", label)):
-            continue
-        wanted, official = normal(name), normal(label)
-        if category == "火车站":
-            wanted, official = wanted.removesuffix("站"), official.removesuffix("站")
-        if category == "机场":
-            wanted, official = [
-                v.replace("国际机场", "机场").removeprefix(city) for v in (wanted, official)
-            ]
-        if wanted != official and city + wanted != official and wanted != city + official:
-            continue
-        matches[row["id"]] = Point(
-            label,
-            pos,
-            row["id"],
-            kind,
-            row["address"] if isinstance(row.get("address"), str) else "",
-            category,
+    raw = name.strip()
+    hotel = purpose == "酒店"
+    query = raw if hotel else hub_query(raw)
+    if not query:
+        raise JourneyError(f"请补充{purpose}的名称或区域。")
+    if not hotel and re.search("地铁站|公交站|停车场|出站口|进站口", query):
+        raise JourneyError(
+            f"{purpose}请填写火车站、机场、客运码头或长途汽车站，暂不支持站内出入口和市内公交站。"
         )
-    if len(matches) != 1:
-        hint = "酒店全名和分店名" if purpose == "酒店" else "车站、机场或客运码头全名"
-        raise JourneyError(f"无法确认{city}的{purpose}“{name}”，请填写{hint}。")
-    return next(iter(matches.values()))
+    wanted_type = (
+        None
+        if hotel
+        else (
+            "机场"
+            if re.search("机场|航站楼", query)
+            else "火车站"
+            if re.search("高铁站|火车站|铁路站|动车站", raw)
+            else None
+        )
+    )
+    exact = {}
+    possible = {}
+    generic = re.fullmatch(
+        "(?:火车站|车站|高铁站|机场|汽车站|客运站|码头|站|火车|高铁|动车站)", query.removeprefix(city)
+    ) is not None and query not in (city + "站", city + "机场")
+    # 始终用高德返回的同城 POI 校验。只用词形和别名找匹配，不推断坐标。
+    searches = [query]
+    if not hotel and not selected:
+        if raw != query:
+            searches.append(raw)
+        if not re.search("站|机场|航站楼|码头|渡口|酒店", query):
+            searches.extend([query + "站", query + "机场"])
+        elif query.endswith("号航站楼") and "机场" not in query:
+            searches.append(re.sub(r"(\d+号航站楼)$", r"机场\1", query))
+    for word in dict.fromkeys(searches):
+        for row in search_amap_places(word, city, extensions="all"):
+            label = row.get("name")
+            point = parse_amap_location(row.get("location"))
+            if not (
+                label and isinstance(label, str) and point and row.get("id") and same_city(row, city)
+            ):
+                continue
+            if re.search("停业|暂停|关闭|在建|施工中|建设中", label):
+                continue
+            kind = row.get("type") or ""
+            category = "酒店" if hotel else hub_type(row)
+            if not category or (wanted_type and wanted_type != category):
+                continue
+            if hotel and ("住宿服务" not in kind or re.search("停车场|入口|接待处", label)):
+                continue
+            obj = Point(
+                label,
+                point,
+                row["id"],
+                kind,
+                row["address"] if isinstance(row.get("address"), str) else "",
+                category,
+            )
+            if selected:
+                if obj.poi_id == selected and normal(label) == normal(raw):
+                    return obj
+                continue
+            if hotel:
+                if normal(raw).removeprefix(city) == normal(label).removeprefix(city):
+                    exact[obj.poi_id] = obj
+                continue
+            key = hub_key(query, city, category)
+            official = hub_key(label, city, category)
+            alias = row.get("alias")
+            aliases = re.split(r"[;|,，、]", alias) if isinstance(alias, str) else []
+            forms = {official, *(hub_key(t, city, category) for t in aliases if t)}
+            explicit = bool(re.search("站$|机场$|航站楼$|码头$|渡口$|港$", query))
+            if key and key in forms and explicit and not generic:
+                exact[obj.poi_id] = obj
+            elif generic or (len(key) >= 2 and any(key in form for form in forms)):
+                possible[obj.poi_id] = obj
+        if exact or hotel:
+            break
+    if selected:
+        raise JourneyError(f"高德未能重新确认所选{purpose}，请清空该项后重新选择。")
+    if len(exact) == 1:
+        return next(iter(exact.values()))
+    if hotel:
+        raise JourneyError("暂时无法重新确认推荐酒店，请重新规划。")
+    candidates = exact or possible
+    if candidates:
+        raise HubSelection(
+            purpose,
+            raw,
+            [
+                dict(id=p.poi_id, name=p.name, category=p.category, address=p.address)
+                for p in list(candidates.values())[:8]
+            ],
+        )
+    raise JourneyError(
+        f"暂未在{city}核实{purpose}“{raw}”。请检查城市，补充站名、机场或航站楼信息后重试。"
+    )
 
 
 def transfer(city, left, right, time, mode, backwards=False, people=1, taxi_wait=8):
@@ -185,8 +280,18 @@ class LocalAccess:
         j = req.journey
         self.arrival, self.departure = j.bounds(req.start_date, req.end_date)
         self.locate = lru_cache(maxsize=16)(locate)
-        self.entry = self.locate(req.city, j.arrival_place, "抵达枢纽") if j.arrival_place else None
-        self.exit = self.locate(req.city, j.departure_place, "离开枢纽") if j.departure_place else None
+        self.entry = (
+            self.locate(req.city, j.arrival_place, "抵达枢纽", *([j.arrival_id] if j.arrival_id else []))
+            if j.arrival_place
+            else None
+        )
+        self.exit = (
+            self.locate(
+                req.city, j.departure_place, "离开枢纽", *([j.departure_id] if j.departure_id else [])
+            )
+            if j.departure_place
+            else None
+        )
         self.before = []
         self.after = []
         self.ready = self.arrival
@@ -200,7 +305,9 @@ class LocalAccess:
             self.deadline = plus(self.departure, -duration)
             self.after.append(event(self.deadline, self.departure, title, "规划估算"))
         if self.ready >= self.deadline:
-            raise JourneyError("抵离间隔不足以完成进出站或值机，请延长停留时间。")
+            raise JourneyError(
+                f"抵离间隔只有 {minutes(self.arrival, self.departure)} 分钟，出站与进站或值机预计至少需 {minutes(self.arrival, self.ready) + minutes(self.deadline, self.departure)} 分钟，尚未计入路程。请提前抵达或推迟离开。"
+            )
 
     def facts(self):
         return dict(
@@ -212,7 +319,25 @@ class LocalAccess:
             sightseeing_until=stamp(sightseeing_deadline(self.departure, self.exit)),
         )
 
-    def option(self, hotel, rank):
+    def preview(self):
+        # 首轮只使用已核实的枢纽和时间边界，酒店位置及接驳待选店后核算。
+        return Choice(
+            None,
+            self.ready,
+            self.deadline,
+            self.deadline,
+            self.before,
+            self.after,
+            self.ready.date().isoformat(),
+            self.deadline.date().isoformat(),
+            0,
+            0,
+            self.entry,
+            self.exit,
+            bool(self.exit),
+        )
+
+    def option(self, hotel, rank, *, early_checkout=False):
         req = self.req
         j = req.journey
         start, end = self.ready, self.deadline
@@ -236,7 +361,11 @@ class LocalAccess:
             burden += leg.minutes
         if hotel and self.exit:
             # 退房后不寄存且有游览时间时，可以从末站去离开点，不预扣酒店接驳。
-            direct = end.hour >= 12
+            direct = (
+                not early_checkout
+                and not (j.policy and j.policy.after_checkout)
+                and sightseeing_deadline(self.departure, self.exit) > moment(req.end_date, "09:00")
+            )
             if not direct and self.exit.poi_id != hotel.poi_id:
                 end, arrive, leg, route = transfer(
                     req.city,
@@ -296,6 +425,20 @@ class LocalAccess:
             self.exit,
             direct,
         )
+
+    def schedules(self, choices):
+        for choice in choices:
+            yield choice
+            # 原方案连从酒店直达都赶不上时，尝试将退房提前至常规出发时间以前。
+            if choice.hotel and choice.direct and choice.deadline.hour < 13:
+                try:
+                    early = self.option(choice.hotel, 0, early_checkout=True)
+                except ServiceUnavailable:
+                    raise
+                except JourneyError:
+                    continue
+                if early.end < moment(self.req.end_date, "09:30"):
+                    yield early
 
     def choose(self, hotels):
         errors = []

@@ -95,7 +95,7 @@
             <span class="section-icon">🕒</span>
             <span class="section-title">抵离时间与住宿</span>
           </div>
-          <JourneyFields v-model="journey" :form="asForm" />
+          <JourneyFields v-model="journey" :form="asForm" :hub="hub" @resolved="planError = ''" />
         </div>
 
         <div class="form-section">
@@ -209,7 +209,7 @@ import { ref, reactive, computed, watch, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { generateTripPlan } from '@/services/api'
-import type { TripFormData } from '@/types'
+import type { HubPrompt, TripFormData } from '@/types'
 import type { Dayjs } from 'dayjs'
 
 const router = useRouter()
@@ -235,6 +235,11 @@ const formData = reactive<TripFormState>({
 
 const journey = ref(newJourney())
 const planError = ref('')
+const hub = ref<HubPrompt>()
+watch(() => formData.city, () => {
+  journey.value.arrival_id = journey.value.departure_id = ''
+  hub.value = undefined
+})
 const failed = ref('')
 const snapshot = () => JSON.stringify([formData,journey.value])
 const revised = computed(() => failed.value !== snapshot())
@@ -281,6 +286,7 @@ const handleSubmit = async () => {
   loadingStatus.value = '正在准备行程'
 
   try {
+    hub.value = undefined
     planError.value = ''
     const requestData: TripFormData = {
       journey: cleanJourney(journey.value),
@@ -303,6 +309,7 @@ const handleSubmit = async () => {
     await router.push('/result')
   } catch (error: any) {
     if (!controller.signal.aborted) {
+      hub.value = error.hub
       failed.value = submitted
       planError.value = error.message || '规划服务暂时不可用，请稍后重试。'
     }

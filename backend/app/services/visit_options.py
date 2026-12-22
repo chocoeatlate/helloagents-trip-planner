@@ -200,7 +200,13 @@ def explain(req, plan, choice, windows, events):
         notes.append("抵达后先到酒店安顿行李，再用餐或游览。")
     for e in events:
         if e["title"].startswith("在酒店等候"):
-            notes.append(f"未确认入住前寄存，先等到 {e['end'][11:]} 办理入住。请向酒店核实入住时间。")
+            notes.append(
+                f"未确认入住前寄存，先等到 {e['end'][11:]} 办理入住。请向酒店核实入住和寄存时间，确认后可重新规划。"
+            )
+        elif e["title"] == "酒店寄存行李":
+            notes.append("已确认可在入住前寄存，先放行李，游览后回酒店办理入住。")
+        elif e["title"] == "回酒店领取行李":
+            notes.append("退房后已安排寄存，回酒店取行李的路程和办理时间已计入。")
         elif e["title"].startswith("等待开放"):
             notes.append(f"{e['title'][7:]}，等到 {e['end'][11:]} 再入场。")
     if any(e["title"] == "休息" for e in events):

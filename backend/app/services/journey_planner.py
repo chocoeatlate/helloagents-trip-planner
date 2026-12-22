@@ -6,9 +6,9 @@ from decimal import ROUND_HALF_UP, Decimal
 from itertools import islice
 
 from ..models.journey import JourneyError, ServiceUnavailable
-from ..models.schemas import Attraction, Budget, DayPlan, Hotel, TripPlan
+from ..models.schemas import Attraction, Budget, Hotel
 from .alternative_plans import alternative_plans
-from .amap_service import MapUnavailable, nearby_places, parse_amap_location
+from .amap_service import MapUnavailable, nearby_places
 from .connections import LocalAccess, now, plus, sightseeing_deadline, stamp
 from .dining import attach_dining
 from .hotel_selection import proximity, recommend_hotels
@@ -27,15 +27,15 @@ from .trip_routes import units
 from .visit_options import adapt_days, explain, include_required, public_reason
 
 
-def hotels(req, transport, owner, catalog, previous_hotel=None):
+def hotels(req, transport, owner, seed, previous_hotel=None):
     j = req.journey
     if j.no_stay:
         return [None]
     if previous_hotel:
         name = previous_hotel.name
         point = transport.locate(req.city, name, "酒店")
-        if previous_hotel and previous_hotel.poi_id != point.poi_id:
-            raise JourneyError("酒店定位已变更，请重新选择酒店。")
+        if previous_hotel.poi_id != point.poi_id:
+            raise JourneyError("推荐酒店定位已变更，请取消已确认的寄存条件后重新规划。")
         return [
             Hotel(
                 name=point.name,
@@ -47,35 +47,6 @@ def hotels(req, transport, owner, catalog, previous_hotel=None):
                 estimated_cost=previous_hotel.estimated_cost,
             )
         ]
-    anchors = []
-    for row in catalog:
-        pos = parse_amap_location(row.get("坐标"))
-        if pos:
-            anchors.append(
-                Attraction(
-                    name=row["地点"], location=pos, description="", visit_duration=60, ticket_price=0
-                )
-            )
-        if len(anchors) >= 8:
-            break
-    if not anchors:
-        raise JourneyError("暂未查到可定位的同城游览区域，请核对目的地或稍后重试。")
-    seed = TripPlan(
-        city=req.city,
-        start_date=req.start_date,
-        end_date=req.end_date,
-        overall_suggestions="",
-        original_request=req,
-        days=[
-            DayPlan(
-                date=req.start_date,
-                day_index=0,
-                description="",
-                transportation=req.local_mode,
-                attractions=anchors,
-            )
-        ],
-    )
     options = recommend_hotels(seed, req, owner.hotel_agent, transport.facts())
     ranked = []
     for index, h in enumerate(options):
@@ -313,6 +284,17 @@ def verify_timeline(req, plan, windows, choice):
             ):
                 raise ReviewError("公交时刻或换乘依据不足")
         previous = b
+    if choice.exit:
+        arrivals = [e for e in events if e.get("leg") and e["leg"]["destination"] == choice.exit.name]
+        if arrivals and arrivals[-1]["end"] > stamp(choice.deadline):
+            raise ReviewError("到达离开枢纽后不足以安检或值机，请提前结束游览。")
+        if (
+            choice.hotel
+            or any(d.attractions for d in plan.days)
+            or choice.entry
+            and choice.entry.poi_id != choice.exit.poi_id
+        ) and not arrivals:
+            raise ReviewError("缺少前往离开枢纽的接驳，请核对枢纽或调整市内交通。")
     for day, w in zip(plan.days, windows):
         if (
             day.date != w.date
@@ -388,7 +370,9 @@ def verify_timeline(req, plan, windows, choice):
         raise ReviewError("目的地接驳或进出站预留不完整")
     if choice.hotel:
         # 在行李处理完成前、退房截止后不得安排需要酒店服务的活动。
-        checkin = next((e for e in events if e["title"] == "到店办理入住及安顿行李"), None)
+        checkin = next(
+            (e for e in events if e["title"] in ("到店办理入住及安顿行李", "回酒店办理入住")), None
+        )
         checkout = next((e for e in events if e["title"].startswith("退房")), None)
         if choice.entry:
             first_leg = next((e["leg"] for e in events if "leg" in e), None)
@@ -399,9 +383,29 @@ def verify_timeline(req, plan, windows, choice):
                 raise ReviewError("抵达后需先前往酒店")
         if not checkin or not checkout or checkin["end"] > checkout["start"]:
             raise ReviewError("酒店办理时间冲突")
-        if checkin["start"] < choice.checkin_day + "T14:00" or checkout["end"] > choice.last + "T12:00":
-            raise ReviewError("酒店入住或退房超过允许时间")
-        handled = checkin
+        policy = j.policy
+        if checkin["start"] < choice.checkin_day + "T" + (
+            (policy and policy.checkin) or "14:00"
+        ) or checkout["end"] > choice.last + "T" + ((policy and policy.checkout) or "12:00"):
+            raise ReviewError("酒店入住或退房超过允许时间，请核实酒店办理时间。")
+        storage = next((e for e in events if e["title"] == "酒店寄存行李"), None)
+        if storage and (not policy or not policy.before_checkin or storage["end"] > checkin["start"]):
+            raise ReviewError("入住前寄存条件未确认，请核实酒店政策。")
+        pickup = next((e for e in events if e["title"] == "回酒店领取行李"), None)
+        if checkout["title"] == "退房并寄存行李":
+            if (
+                not policy
+                or not policy.after_checkout
+                or not pickup
+                or pickup["start"] < checkout["end"]
+                or pickup["end"] > stamp(choice.end)
+            ):
+                raise ReviewError("退房后的寄存或取件时间冲突，请检查寄存条件及离开时间。")
+            if plan.days[-1].attractions and (
+                not plan.days[-1].legs or plan.days[-1].legs[-1].destination != choice.hotel.name
+            ):
+                raise ReviewError("取件前缺少回酒店的路程，请调整末日行程。")
+        handled = storage or checkin
         if any(
             e["start"] < handled["end"]
             for e in events
@@ -431,11 +435,28 @@ def finish(req, plan, windows, choice, transport, local):
     ):
         notes.append("请核对实际航站楼。")
     if choice.hotel:
-        notes.append("退房后需随身携带行李。")
+        if not any(e["title"] == "回酒店领取行李" for e in events):
+            notes.append("退房后需随身携带行李。")
         if choice.start.hour >= 20:
             notes.append("到店较晚，请确认接待时间，提前安排晚餐。")
+    facts = transport.facts()
+    # 离开前除通用保护时段外，还要考虑本次实际离场、回酒店和取件的时刻。
+    if choice.exit:
+        last_day = plan.days[-1]
+        if last_day.attractions:
+            last_visit = last_day.attractions[-1]
+            leaving = next(
+                (
+                    e
+                    for e in events
+                    if e["start"] >= last_day.date + "T" + last_visit.visit_end and "leg" in e
+                ),
+                None,
+            )
+            if leaving:
+                facts["sightseeing_until"] = min(facts["sightseeing_until"], leaving["start"])
     plan.journey = dict(
-        **transport.facts(),
+        **facts,
         events=events,
         notes=notes,
         explanations=explanations,
@@ -457,11 +478,15 @@ def finish(req, plan, windows, choice, transport, local):
     verify_timeline(req, plan, windows, choice)
 
 
-def prompt(req, choice, windows, catalog, forecast, rules, feedback, previous):
+def prompt(req, transport, windows, catalog, forecast, rules, feedback, previous):
     facts = dict(
         条件=req.model_dump(mode="json"),
         约束=rules.model_dump(),
-        住宿=choice.hotel.model_dump() if choice.hotel else None,
+        核实的抵离地点及时间=transport.facts(),
+        出站后最早开始=stamp(transport.ready),
+        住宿="同日游，无住宿"
+        if req.journey.no_stay
+        else "按实际景点分布另选酒店。以下时段已初步扣除办理时间，尚需预留酒店接驳。",
         可用时段=[
             dict(w.facts(), 建议景点数=target_count(req, w.available) if w.allow_visits else 0)
             for w in windows
@@ -473,7 +498,7 @@ def prompt(req, choice, windows, catalog, forecast, rules, feedback, previous):
         上版=summary(previous) if previous else [],
     )
     return """仅安排用户在目的地停留期间的活动。只返回约定的JSON。每天均写date、attractions、meals数组，包含抵离日。
-有住宿时先到酒店。所有景点须在游览截止前结束，之后只可安排用餐、取行李、休息或接驳。禁止生成交通事实、酒店、票务来源和预约。抵离日可无景点，允许景点为否时attractions填[]。
+先依据高德核实的枢纽、开放时段和偏好对景点按天分组，相近景点尽量同日。首日和末日考虑靠近枢纽的区域，抵离时刻必须留足进出站和路程时间。同日游从抵达点直接去景点或用餐，不安排酒店。过夜时先去推荐酒店安顿行李，末日如已确认寄存须回店取件，否则可从末站前往枢纽。所有景点须在游览截止前结束，之后只可安排用餐、取行李、休息或接驳。禁止生成交通事实、酒店、票务来源和预约。抵离日可无景点，允许景点为否时attractions填[]。
 餐次由系统另行排程，meals填[]。景点时长为建议分钟，不猜测票价，ticket_price填null，由系统匹配有来源的参考价。
 结合自定义同行和旅行偏好、需求提取中的 profile 筛选景点，尽量兼顾饮食、休息、交通条件。按节奏、建议数量和实际时间选景点。数量不是硬性下限，允许留白。轻松优先少走路、少换乘和休息，充实也不得压缩路程、用餐或必去景点时长。
 用户明确要求的日期、时段、时长、必去及排除条件优先，不能为通过复核而删改。抵离日尽量选酒店或实际枢纽附近地点。
@@ -531,12 +556,13 @@ def plan_journey(owner, req, previous, progress, retry, edited=None):
     try:
         from .custom_preferences import profile_for
 
+        transport = LocalAccess(req)
         if req.journey.no_stay:
             req.custom.accommodation = ""
         rules = (
             edited.constraints.model_copy(deep=True)
             if edited
-            else ask(lambda: parse_intent(owner.intent_agent, req))
+            else ask(lambda: parse_intent(owner.intent_agent, req, transport.facts()))
         )
         if edited:
             saved = rules.profile
@@ -546,7 +572,6 @@ def plan_journey(owner, req, previous, progress, retry, edited=None):
         req._profile = rules.profile
         if req.local_mode != "包车":
             req.custom.charter_daily = None
-        transport = LocalAccess(req)
         conflict = set(rules.required) & set(rules.excluded)
         if conflict:
             raise JourneyError("、".join(sorted(conflict)) + "同时被列为必去和排除，请先明确是否保留。")
@@ -561,16 +586,23 @@ def plan_journey(owner, req, previous, progress, retry, edited=None):
         except (ValueError, KeyError, TypeError, TimeoutError, ConnectionError):
             forecast = []
         catalog = [] if edited else retry(lambda: candidates(req, forecast, rules, previous), checkpoint)
-        if not edited and not catalog and not rules.required and not req.journey.no_stay:
+        preview = build_windows(req, transport.preview(), preview=True)
+        if (
+            not edited
+            and not catalog
+            and not rules.required
+            and any(w.allow_visits and w.available >= 180 for w in preview)
+        ):
             raise JourneyError("暂未查到可用的同城景点，请核对城市或稍后重试。")
-        bases = hotels(
-            req,
-            transport,
-            owner,
-            catalog,
-            next((d.hotel for d in edited.days if d.hotel), None) if edited else None,
+        old_plan = edited or previous
+        policy = req.journey.policy
+        locked = (
+            next((d.hotel for d in old_plan.days if d.hotel), None)
+            if old_plan and (edited or policy)
+            else None
         )
-        choices = transport.choose(bases)
+        if policy and (not locked or policy.hotel_id != locked.poi_id):
+            raise JourneyError("寄存和办理时间只能用于上次推荐的酒店，请取消旧确认后重新规划。")
     except JourneyError:
         raise
     except (MapUnavailable, TimeoutError, ConnectionError):
@@ -585,83 +617,135 @@ def plan_journey(owner, req, previous, progress, retry, edited=None):
     feedback = []
     public_errors = []
     confirmed = []
-    # 先修正同一组合，再考虑别的接驳或酒店。手动编辑使用原顺序和已锁定组合。
-    for choice in choices[: 1 if edited else 4]:
+    hotel_sets = {}
+    failed_groups = {}
+
+    def record(exc, plan):
+        reason = (
+            str(exc)[:260]
+            if isinstance(exc, (ReviewError, JourneyError, RevisionNeeded))
+            else "请检查日期、景点顺序和时间"
+        )
+        inspector.legs = {k: v for k, v in inspector.legs.items() if v is not None}
+        feedback.append({"冲突": reason, "相关路线": summary(plan) if plan else []})
+        msg = public_reason(exc)
+        public_errors.append(msg)
+        if not msg.startswith("暂时无法确定"):
+            confirmed.append(msg)
+        if edited:
+            raise JourneyError(msg) from None
+
+    # 每份初稿先完成地点、日期、常规开放时间和天气核对。不同酒店分别从同一初稿复算。
+    for draft in draft_options(req, rules, forecast, catalog, preview, inspector, checkpoint, edited):
+        checkpoint()
+        plan = None
         try:
-            windows = build_windows(req, choice)
-            if (
-                not edited
-                and not catalog
-                and not rules.required
-                and any(w.allow_visits and w.available >= 180 for w in windows)
-            ):
-                raise JourneyError("暂未查到可用的同城景点，请核对城市或稍后重试。")
-        except JourneyError as exc:
-            feedback.append({"冲突": str(exc)})
-            public_errors.append(str(exc))
-            continue
-        for draft in draft_options(
-            req, rules, forecast, catalog, windows, inspector, checkpoint, edited
-        ):
-            checkpoint()
-            try:
-                plan = draft
-                if plan is None:
-                    usable = [row for row in catalog if row["地点"] not in inspector.unavailable]
-                    query = prompt(req, choice, windows, usable, forecast, rules, feedback, previous)
-                    owner.planner_agent.clear_history()
-                    response = ask(
-                        lambda: owner.planner_agent.run(
-                            query, temperature=0.2, response_format={"type": "json_object"}, timeout=120
-                        )
-                    )
-                    plan = owner._parse_response(response, req)
-                stage = "checking"
-                checkpoint()
-                plan.original_request = req
-                plan.constraints = rules.model_copy(deep=True)
-                plan.adjustments = []
-                plan.weather_info = forecast
-                plan.overall_suggestions = "。".join(
-                    filter(
-                        None,
-                        [
-                            priorities(req),
-                            "开放时间及预约以场馆公告为准",
-                        ],
+            plan = draft
+            if plan is None:
+                usable = [row for row in catalog if row["地点"] not in inspector.unavailable]
+                query = prompt(req, transport, preview, usable, forecast, rules, feedback, previous)
+                owner.planner_agent.clear_history()
+                response = ask(
+                    lambda: owner.planner_agent.run(
+                        query, temperature=0.2, response_format={"type": "json_object"}, timeout=120
                     )
                 )
-                check_dates(plan)
-                for i, (day, w) in enumerate(zip(plan.days, windows)):
-                    day.day_index = i
-                    day.transportation = req.local_mode
+                plan = owner._parse_response(response, req)
+            stage = "checking"
+            checkpoint()
+            plan.original_request = req
+            plan.constraints = rules.model_copy(deep=True)
+            plan.adjustments = []
+            plan.weather_info = forecast
+            plan.overall_suggestions = "。".join(
+                filter(
+                    None,
+                    [
+                        priorities(req),
+                        "开放时间及预约以场馆公告为准",
+                    ],
+                )
+            )
+            check_dates(plan)
+            for i, (day, w) in enumerate(zip(plan.days, preview)):
+                day.day_index = i
+                day.transportation = req.local_mode
+                day.hotel = None
+                day.accommodation = None
+                if not edited and (rules.only_required or not w.allow_visits or w.available < 90):
+                    day.attractions = [a for a in day.attractions if required_name(a, rules)]
+                if len(day.attractions) > 10 or any(
+                    not 10 <= a.visit_duration <= 480 for a in day.attractions
+                ):
+                    raise ReviewError("请控制单日景点数量和合理的游览时长")
+            if not edited:
+                include_required(plan)
+            try:
+                inspector._verify(plan, bool(edited))
+            except ReviewError:
+                # 同一批查询中无法确认的可选地点不应阻塞已经核实的必去地点。
+                missing = [
+                    a for d in plan.days for a in d.attractions if a.name in inspector.unavailable
+                ]
+                if edited or not missing or any(required_name(a, rules) for a in missing):
+                    raise
+                for day in plan.days:
+                    day.attractions = [a for a in day.attractions if a.name not in inspector.unavailable]
+                if not any(d.attractions for d in plan.days):
+                    raise
+                plan.adjustments.append("部分可选地点暂未核实，已从本次安排中移除。")
+                inspector._verify(plan, False)
+            if not edited:
+                plan.adjustments.extend(adapt_days(req, plan, preview, catalog, False))
+
+            grouped = plan
+            key = tuple(tuple(a.poi_id for a in d.attractions) for d in grouped.days)
+            if key in failed_groups:
+                raise JourneyError(failed_groups[key])
+            if key not in hotel_sets:
+                try:
+                    bases = hotels(req, transport, owner, grouped, locked)
+                except (JourneyError, MapUnavailable):
+                    raise
+                except (ValueError, TimeoutError, ConnectionError) as exc:
+                    if str(exc).startswith("景点周边"):
+                        raise JourneyError(
+                            "暂未在游览区域找到可定位的住宿，请调整住宿偏好或更换可选景点。"
+                        ) from None
+                    raise ServiceUnavailable(
+                        "酒店推荐服务暂未返回可靠结果，请保留条件稍后重试。"
+                    ) from None
+                try:
+                    hotel_sets[key] = transport.choose(bases)
+                except JourneyError as exc:
+                    failed_groups[key] = str(exc)
+                    raise
+            choices = hotel_sets[key]
+        except ServiceUnavailable:
+            raise
+        except MapUnavailable:
+            raise ServiceUnavailable("高德地点或路线服务暂时不可用，请稍后重试。") from None
+        except JourneyError as exc:
+            if "均闭馆" in str(exc) or ("夜间接待" in str(exc) and not transport.entry) or locked:
+                raise
+            # 同一区域的候选酒店均超支时，允许换一组可选景点后再选址。
+            if "超过人均预算" in str(exc) and (rules.only_required or len(failed_groups) >= 2):
+                raise
+            record(exc, plan)
+            continue
+        except ValueError as exc:
+            record(exc, plan)
+            continue
+
+        for choice in transport.schedules(choices[: 1 if edited else 4]):
+            checkpoint()
+            plan = grouped.model_copy(deep=True)
+            try:
+                windows = build_windows(req, choice)
+                for day, w in zip(plan.days, windows):
                     day.hotel = choice.hotel if w.origin else None
                     day.accommodation = day.hotel.name if day.hotel else "无住宿"
-                    if not edited and (rules.only_required or not w.allow_visits or w.available < 90):
-                        day.attractions = [a for a in day.attractions if required_name(a, rules)]
-                    if len(day.attractions) > 10 or any(
-                        not 10 <= a.visit_duration <= 480 for a in day.attractions
-                    ):
-                        raise ReviewError("请控制单日景点数量和合理的游览时长")
-                if not edited:
-                    include_required(plan)
-                try:
-                    inspector._verify(plan, bool(edited))
-                except ReviewError:
-                    # 同一批查询中无法确认的可选地点不应阻塞已经核实的必去地点。
-                    missing = [
-                        a for d in plan.days for a in d.attractions if a.name in inspector.unavailable
-                    ]
-                    if edited or not missing or any(required_name(a, rules) for a in missing):
-                        raise
-                    for day in plan.days:
-                        day.attractions = [
-                            a for a in day.attractions if a.name not in inspector.unavailable
-                        ]
-                    if not any(d.attractions for d in plan.days):
-                        raise
-                    plan.adjustments.append("部分可选地点暂未核实，已从本次安排中移除。")
-                    inspector._verify(plan, False)
+                # 考虑真实到店时间及返程接驳后，重新检查和移动未锁定的地点。
                 plan.adjustments.extend(adapt_days(req, plan, windows, catalog, bool(edited)))
                 inspector.required_ids = {
                     a.poi_id
@@ -704,24 +788,12 @@ def plan_journey(owner, req, previous, progress, retry, edited=None):
             except ServiceUnavailable:
                 raise
             except MapUnavailable:
-                raise ServiceUnavailable("高德地点或路线服务暂时不可用，请稍后重试。") from None
+                raise ServiceUnavailable(
+                    "高德路线暂时无法查询，请稍后重试或更换市内交通方式。"
+                ) from None
             except ValueError as exc:
-                reason = (
-                    str(exc)[:260]
-                    if isinstance(exc, (ReviewError, JourneyError, RevisionNeeded))
-                    else "请调整景点顺序、时间或必去条件"
-                )
-                inspector.legs = {k: v for k, v in inspector.legs.items() if v is not None}
-                feedback.append({"冲突": reason, "相关路线": summary(plan) if plan else []})
-                message = public_reason(exc)
-                public_errors.append(message)
-                if not message.startswith("暂时无法确定"):
-                    confirmed.append(message)
-                if edited:
-                    raise JourneyError(message) from None
-                if isinstance(exc, JourneyError):
-                    if "均闭馆" in message:
-                        raise
+                record(exc, plan)
+                if isinstance(exc, RevisionNeeded):
                     break
     messages = list(dict.fromkeys(confirmed or public_errors))
     if not messages:

@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from app.agents.trip_planner_agent import MultiAgentTripPlanner, _retry_call
 from app.api.routes.trip import _revision
-from app.models.journey import JourneyError
+from app.models.journey import HotelPolicy, HubSelection, JourneyError
 from app.models.schemas import (
     CustomPreferences,
     DestinationRequest,
@@ -154,6 +154,61 @@ class DestinationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "stay"):
             request(overnight=True, stay={"name": "指定酒店"})
 
+    def test_day_trip_keeps_both_transfers_and_hubs_in_agent_context(self):
+        req = request("08:40", "17:00", no_stay=False, arrival_place="甲站", departure_place="乙机场")
+        plan = self.generate(req, [[PARK]], [PARK])
+        self.recommend.assert_not_called()
+        self.assertTrue(req.journey.no_stay)
+        self.assertIsNone(plan.days[0].hotel)
+        events = plan.journey["events"]
+        self.assertEqual(events[0]["end"], MON + "T09:00")
+        self.assertEqual(events[-1]["start"], MON + "T15:00")
+        self.assertTrue(any("附近休息" in e["title"] for e in events))
+        self.assertEqual(events[-2]["end"], MON + "T14:40")
+        self.assertEqual(
+            [(l.origin, l.destination) for l in plan.days[0].legs], [("甲站", PARK), (PARK, "乙机场")]
+        )
+        for agent in (self.owner.intent_agent, self.owner.planner_agent):
+            query = agent.run.call_args.args[0]
+            for name in ("甲站", "乙机场"):
+                self.assertIn(name, query)
+        with self.assertRaisesRegex(JourneyError, "进站或值机"):
+            self.generate(
+                request("12:00", "14:00", arrival_place="甲站", departure_place="乙机场"), [[PARK]]
+            )
+
+    def test_confirmed_luggage_replan_and_direct_last_leg(self):
+        req = request("08:10", "16:00", True, arrival_place="甲站", departure_place="乙站")
+        prev = self.generate(req, [[PARK], [ART]])
+        self.assertEqual(prev.days[-1].legs[-1].origin, ART)
+        self.assertEqual(prev.days[-1].legs[-1].destination, "乙站")
+        j = req.journey.model_copy(deep=True)
+        j.policy = HotelPolicy(
+            hotel_id=self.hotel.poi_id,
+            before_checkin=True,
+            after_checkout=True,
+            checkin="15:00",
+            checkout="10:00",
+        )
+        revision = _revision(ReplanRequest(plan=prev, journey=j, changes="已核实酒店寄存"))
+        revised = journey_planner.plan_journey(self.owner, revision, prev, None, _retry_call)
+        self.recommend.assert_called_once()
+        events = revised.journey["events"]
+        index = {e["title"]: e for e in events}
+        self.assertTrue(all(a["end"] <= b["start"] for a, b in zip(events, events[1:])))
+        self.assertLessEqual(index["酒店寄存行李"]["end"], index[PARK]["start"])
+        self.assertLess(index[PARK]["start"], MON + "T12:00")
+        self.assertGreaterEqual(index["回酒店办理入住"]["start"], MON + "T15:00")
+        self.assertLessEqual(index["退房并寄存行李"]["end"], TUE + "T10:00")
+        self.assertLessEqual(index["回酒店领取行李"]["end"], index["测试酒店 → 乙站"]["start"])
+        self.assertLessEqual(index["测试酒店 → 乙站"]["end"], TUE + "T15:15")
+        self.assertEqual(revised.days[-1].legs[-1].destination, "测试酒店")
+        self.assertEqual(revised.days[-1].legs[-1].origin, ART)
+        self.assertIsNone(prev.original_request.journey.policy)
+        revision.journey.policy.hotel_id = "另一家酒店"
+        with self.assertRaisesRegex(JourneyError, "上次推荐"):
+            journey_planner.plan_journey(self.owner, revision, prev, None, _retry_call)
+
     def test_late_arrival_and_early_departure(self):
         plan = self.generate(request("19:00", "09:30", True, departure_place="乙机场"), [[], []])
         self.assertFalse(any(d.attractions for d in plan.days))
@@ -175,6 +230,9 @@ class DestinationTests(unittest.TestCase):
     def test_move_closed_required_and_swap(self):
         self.hours[MUSEUM] = "周一闭馆；周二至周日 09:00-17:00"
         p = self.generate(request(overnight=True), [[MUSEUM], [PARK]], [MUSEUM])
+        seed = self.recommend.call_args.args[0]
+        self.assertEqual([[a.name for a in day.attractions] for day in seed.days], [[PARK], [MUSEUM]])
+        self.assertTrue(all(day.hotel is None for day in seed.days))
         self.assertEqual(p.days[1].attractions[0].name, MUSEUM)
         self.assertEqual(p.days[0].attractions[0].name, PARK)
         self.assertIn("闭馆", "".join(p.journey["explanations"]))
@@ -542,6 +600,32 @@ class DestinationTests(unittest.TestCase):
         self.assertEqual(p.budget.total_transportation, 100)
         self.assertLessEqual(hops[-1]["end"], p.journey["deadline"])
 
+    def test_early_checkout_after_long_transfer_and_alternative_hotel(self):
+        other = self.hotel.model_copy(
+            update=dict(name="备选酒店", poi_id="备选酒店", estimated_cost=160)
+        )
+        self.hotel.estimated_cost = 800
+        self.recommend.return_value = [self.hotel, other]
+        req = request("15:00", "11:00", True, departure_place="乙站")
+        req.budget_limit = 500
+
+        def long_leg(*args):
+            result = leg(*args)
+            if result.destination == "乙站":
+                result.minutes = 100
+            return result
+
+        with (
+            patch("app.services.trip_inspector.travel_leg", side_effect=long_leg),
+            patch("app.services.connections.travel_leg", side_effect=long_leg),
+        ):
+            plan = self.generate(req, [[PARK], []], [PARK])
+        self.assertEqual(plan.days[0].hotel.name, "备选酒店")
+        self.assertLessEqual(plan.budget.total, req.budget_limit)
+        last = {e["title"]: e for e in plan.journey["events"]}
+        self.assertLess(last["退房，行李随身携带"]["end"], TUE + "T09:00")
+        self.assertLessEqual(last["备选酒店 → 乙站"]["end"], TUE + "T10:15")
+
     def test_same_day_defaults_without_hotel(self):
         raw = request().model_dump()
         del raw["journey"]["no_stay"]
@@ -567,3 +651,53 @@ class DestinationTests(unittest.TestCase):
         with patch("app.services.dining.nearby_places", return_value=shops):
             result = restaurant_choices(req.city, self.hotel.location, "lunch", 35, set(), req)
         self.assertEqual(result[0].name, "乙素食馆")
+
+
+class HubTests(unittest.TestCase):
+    def setUp(self):
+        def row(name, code="150200", city="上海市"):
+            return dict(
+                id=name,
+                name=name,
+                typecode=code,
+                cityname=city,
+                address="测试地址",
+                location="121.319,31.196",
+            )
+
+        self.rows = [
+            row("上海虹桥站"),
+            row("虹桥火车站(地铁站)", "150500"),
+            row("上海虹桥站-进站口"),
+            row("上海虹桥国际机场", "150100"),
+            row("上海虹桥国际机场2号航站楼", "150104"),
+            row("苏州站", city="苏州市"),
+        ]
+        search = patch("app.services.connections.search_amap_places", return_value=self.rows)
+        search.start()
+        self.addCleanup(search.stop)
+
+    def test_alias_type_and_city(self):
+        for text in ("上海虹桥火车站", "上海虹桥站", "在 虹桥高铁站 下车"):
+            point = connections.locate("上海市", text, "抵达枢纽")
+            self.assertEqual((point.name, point.category), ("上海虹桥站", "火车站"))
+        self.assertEqual(
+            connections.locate("上海", "虹桥机场 T2", "离开枢纽").name, "上海虹桥国际机场2号航站楼"
+        )
+        for name in ("苏州站", "虹桥火车站(地铁站)", "上海虹桥站-进站口"):
+            with self.assertRaises(JourneyError) as caught:
+                connections.locate("上海", name, "抵达枢纽")
+            self.assertNotIsInstance(caught.exception, HubSelection)
+
+    def test_ambiguous_match_and_selected_poi_revalidation(self):
+        with self.assertRaises(HubSelection) as caught:
+            connections.locate("上海", "虹桥", "离开枢纽")
+        hub = caught.exception.hub
+        self.assertEqual(hub["field"], "departure")
+        self.assertEqual({i["category"] for i in hub["options"]}, {"火车站", "机场"})
+        self.rows.append(dict(self.rows[0], id="other"))
+        with self.assertRaises(HubSelection):
+            connections.locate("上海", "上海虹桥站", "抵达枢纽")
+        self.assertEqual(connections.locate("上海", "上海虹桥站", "抵达枢纽", "other").poi_id, "other")
+        with self.assertRaisesRegex(JourneyError, "重新确认"):
+            connections.locate("上海", "上海虹桥站", "抵达枢纽", "苏州站")

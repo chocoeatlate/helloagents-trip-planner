@@ -36,7 +36,7 @@ REVIEW_PROMPT = """你是独立行程复核智能体。核对原始需求和所�
 住宿偏好仅参与排序，除非用户明确要求必须住某档次，否则不要仅因不同档次或用餐前等候而退回。
 核实景点符合用户偏好且具有当地特色，不把交通设施或普通住宅、写字楼当作游览点。以节奏和实际时段为准，休息和自由活动是合理安排，除用户明确指定外不要求每个时段都游览。
 填写抵离时间时，以目的地时间线为准。严格检查抵离边界和游览截止时间，游览截止后仅允许用餐、休息、酒店手续和交通。抵离日按剩余时间允许减少或取消景点和餐次。
-未填抵达地点则从酒店或第一项活动直接开始；未填离开地点则末站结束，绝不要求安排额外接驳。末项早于离开属于合法自由时间，无须填满。无住宿一日游无须酒店。有住宿先处理行李。酒店仅推荐，不能声称已预订或已确认行李服务。核对自定义偏好及其提取条件，区分硬约束与偏好。包车按实际用车日全团计费，单段不另计费。
+未填抵达地点则从酒店或第一项活动直接开始；未填离开地点则末站结束，绝不要求安排额外接驳。末项早于离开属于合法自由时间，无须填满。无住宿一日游无须酒店。有住宿先处理行李。酒店仅推荐。仅当用户在本次酒店的 policy 中明确确认时才允许寄存。核对两端真实枢纽、出入站、末日取件和接驳顺序。核对自定义偏好及其提取条件，区分硬约束与偏好。包车按实际用车日全团计费，单段不另计费。
 仅核算目的地内费用。costs.subtotal 是全团金额，costs.per_person 和 budget.total 是人均，金额按同行人数折算，不将人均与全团直接比较。进出站、值机、酒店办理耗时是估算。未确认房价与服务政策不能当作已核实。
 逐日检查真实性和可达性。核对景点、酒店和推荐餐厅的高德名称、类别、坐标及来源；仅普通游玩日要求酒店闭环，抵离日核对实际起止地点。用餐地点是附近区域，允许到景点附近先吃饭再开始游览。推荐门店按步行往返能否放入用餐时段筛选，门店自选，未加入主路线。
 查门票来源、开放时段、最晚入场、用餐时段和步行往返，识别错分馆、用商店代替景点、闭馆和公交站点缺失。
@@ -118,7 +118,7 @@ def explicit_places(inputs, obj):
     obj.update(required=yes,excluded=no,only_required=only and bool(yes))
 
 
-def parse_intent(agent, request):
+def parse_intent(agent, request, hubs=None):
     custom = request.custom
     inputs = ["。".join(filter(None,[request.free_text_input,custom.travelers,custom.preferences])), *request.revisions]
     if not request.journey and not any(t.strip() for t in inputs):
@@ -129,6 +129,8 @@ def parse_intent(agent, request):
             "住宿偏好":request.accommodation, "旅行偏好": request.preferences,
             "自定义要求": {"同行":custom.travelers,"交通":custom.transportation,
             "住宿": custom.accommodation,"旅行": custom.preferences}, "节奏": request.pace}
+    if hubs:
+        data["高德核实的抵离信息"]=hubs
     if request.journey:
         data["抵离和住宿条件"] = request.journey.model_dump(mode="json")
     raw = agent.run(json.dumps(data, ensure_ascii=False), temperature=0,

@@ -43,3 +43,16 @@ test('shared car costs are not multiplied by passengers and daily or missing far
   assert.equal(routeCost([{ mode: '打车', cost: null }], 2), '路费待核价')
   assert.match(routeCost([{ mode: '包车', cost: null }], 4), /按日/)
 })
+
+test('replan keeps chosen hubs, isolates policy and clears it for day trips', () => {
+  const policy = { hotel_id: 'h', checkin: '', before_checkin: true, after_checkout: false }
+  const prior = { arrival_id: 'a', departure_id: 'b', policy }
+  const draft = cleanJourney(prior)
+  assert.equal(draft.arrival_id, 'a')
+  assert.equal(draft.departure_id, 'b')
+  assert.equal(draft.policy.checkin, null)
+  draft.policy.after_checkout = true
+  assert.equal(policy.after_checkout, false)
+  assert.equal(cleanJourney({ ...prior, no_stay: true }).policy, null)
+  assert.equal(cleanJourney({ policy: { hotel_id: 'h', before_checkin: false } }).policy, null)
+})
