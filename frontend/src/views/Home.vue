@@ -305,7 +305,7 @@ const handleSubmit = async () => {
       loadingStatus.value = text
     }, controller.signal)
     if (controller.signal.aborted) return
-    if (!saveTrip(plan)) message.warning('已生成行程。本机存储不可用或空间不足，未保存到历史。')
+    if (!saveTrip(plan)) message.warning('已生成行程，但暂时无法保存到当前标签页的历史。')
     await router.push('/result')
   } catch (error: any) {
     if (!controller.signal.aborted) {

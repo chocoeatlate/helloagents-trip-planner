@@ -68,13 +68,13 @@ test('keeps only the most recent eight', () => {
 })
 test('skips malformed records, invalid JSON and incompatible schema', () => {
   saveTrip(plan('北京'))
-  const [key, raw] = [...localStorage.entries][0]
+  const [key, raw] = [...sessionStorage.entries].find(([name]) => name !== 'tripPlan')
   const list = JSON.parse(raw)
-  localStorage.setItem(key, JSON.stringify([null, {}, { ...list[0], plan: { days: null } }, ...list]))
+  sessionStorage.setItem(key, JSON.stringify([null, {}, { ...list[0], plan: { days: null } }, ...list]))
   assert.equal(readHistory().length, 1)
-  localStorage.setItem(key, '{')
+  sessionStorage.setItem(key, '{')
   assert.deepEqual(readHistory(), [])
-  localStorage.setItem(key, '{"future":true}')
+  sessionStorage.setItem(key, '{"future":true}')
   assert.deepEqual(readHistory(), [])
 })
 test('quota failure preserves existing records and current plan', () => {
@@ -82,24 +82,49 @@ test('quota failure preserves existing records and current plan', () => {
   const fail = () => {
     throw new DOMException('full', 'QuotaExceededError')
   }
-  localStorage.setItem = fail
   sessionStorage.setItem = fail
   assert.equal(saveTrip(plan('大连')), false)
   assert.equal(currentTrip().city, '大连')
   assert.equal(readHistory()[0].plan.city, '西安')
-  localStorage.getItem = () => {
+  sessionStorage.getItem = () => {
     throw new Error('disabled')
   }
   assert.deepEqual(readHistory(), [])
 })
 test('a temporary read failure never overwrites previous trips', () => {
   saveTrip(plan('成都'))
-  const read = localStorage.getItem
-  localStorage.getItem = () => {
+  const read = sessionStorage.getItem
+  sessionStorage.getItem = () => {
     throw new Error('unavailable')
   }
   assert.equal(saveTrip(plan('重庆')), false)
   assert.equal(currentTrip().city, '重庆')
-  localStorage.getItem = read
+  sessionStorage.getItem = read
   assert.equal(readHistory()[0].plan.city, '成都')
+})
+
+test('retains a tab history on reload and starts empty in a new tab', async () => {
+  saveTrip(plan('杭州'))
+  saveTrip(plan('宁波'))
+  assert.equal(localStorage.entries.size, 0)
+  const reloaded = await import('../src/history.ts?reload')
+  assert.deepEqual(reloaded.readHistory().map((row) => row.plan.city), ['宁波', '杭州'])
+  assert.equal(reloaded.currentTrip().city, '宁波')
+
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: storage() })
+  const newTab = await import('../src/history.ts?new-tab')
+  assert.deepEqual(newTab.readHistory(), [])
+  assert.equal(newTab.currentTrip(), null)
+})
+
+test('discards old persistent history and preserves unrelated browser storage', async () => {
+  saveTrip(plan('上海'))
+  const [key, data] = [...sessionStorage.entries].find(([name]) => name !== 'tripPlan')
+  localStorage.setItem(key, data)
+  localStorage.setItem('other-preference', 'saved')
+  sessionStorage.removeItem(key)
+  const updated = await import('../src/history.ts?upgrade')
+  assert.deepEqual(updated.readHistory(), [])
+  assert.equal(localStorage.getItem(key), null)
+  assert.equal(localStorage.getItem('other-preference'), 'saved')
 })

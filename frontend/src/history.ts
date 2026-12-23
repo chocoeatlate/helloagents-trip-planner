@@ -10,7 +10,14 @@ const key = 'trip-planner.history.v1'
 const limit = 8
 let current: string | undefined
 
-// 历史记录是浏览器中保存的快照，升级或读取中断时跳过不完整记录。
+try {
+  // 清理旧版跨会话保存的记录。新记录随当前标签页的会话保存。
+  localStorage.removeItem(key)
+} catch {
+  // 持久存储被禁用时，仍可尝试使用标签页会话存储。
+}
+
+// 开启历史快照时，跳过损坏或不兼容的记录。
 function valid(plan: TripPlan): boolean {
   const j = plan?.journey
   const req = plan?.original_request
@@ -91,7 +98,7 @@ function parseHistory(raw: string | null): SavedTrip[] {
 
 export function readHistory(): SavedTrip[] {
   try {
-    return parseHistory(localStorage.getItem(key))
+    return parseHistory(sessionStorage.getItem(key))
   } catch {
     return []
   }
@@ -102,8 +109,8 @@ export function deleteTrip(id: string): boolean {
     const entries = readHistory()
     const kept = entries.filter((r) => r.id !== id)
     if (kept.length === entries.length) return false
-    if (kept.length) localStorage.setItem(key, JSON.stringify(kept))
-    else localStorage.removeItem(key)
+    if (kept.length) sessionStorage.setItem(key, JSON.stringify(kept))
+    else sessionStorage.removeItem(key)
     return true
   } catch {
     return false
@@ -140,13 +147,13 @@ export function saveTrip(plan: TripPlan): boolean {
     const row = { id: crypto.randomUUID(), savedAt, plan }
     const entries = [
       row,
-      ...parseHistory(localStorage.getItem(key)).filter((r) => JSON.stringify(r.plan) !== current),
+      ...parseHistory(sessionStorage.getItem(key)).filter((r) => JSON.stringify(r.plan) !== current),
     ].slice(0, limit)
     while (entries.length) {
       try {
         const data = JSON.stringify(entries)
         if (data.length <= 1_900_000) {
-          localStorage.setItem(key, data)
+          sessionStorage.setItem(key, data)
           return true
         }
       } catch (e) {

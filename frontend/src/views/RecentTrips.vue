@@ -1,7 +1,7 @@
 <template>
   <details class="recent">
     <summary>最近行程 · {{ trips.length }}</summary>
-    <p>只保存在当前浏览器，最多 8 份。旧行程的天气、开放时间和费用不会自动更新。</p>
+    <p>当前标签页最多保存 8 份行程，刷新后仍可查看，关闭标签页后清空。</p>
     <div v-for="row in trips" :key="row.id" class="saved">
       <div>
         <strong>{{ row.plan.city }}</strong>　{{ row.plan.start_date }} 至 {{ row.plan.end_date }}
@@ -9,7 +9,7 @@
       </div>
       <a-space>
         <a-button :disabled="disabled" @click="show(row)">打开</a-button>
-        <a-popconfirm title="删除这份本机行程？" ok-text="删除" cancel-text="取消" @confirm="remove(row.id)">
+        <a-popconfirm title="从历史记录删除这份行程？" ok-text="删除" cancel-text="取消" @confirm="remove(row.id)">
           <a-button danger type="text">删除</a-button>
         </a-popconfirm>
       </a-space>

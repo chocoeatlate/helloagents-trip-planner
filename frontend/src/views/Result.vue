@@ -546,7 +546,7 @@ const openReplan = () => {
 }
 
 function persist(plan: TripPlan) {
-  if (!saveTrip(plan)) message.warning('已更新当前行程，但本机历史保存失败。')
+  if (!saveTrip(plan)) message.warning('已更新行程，但暂时无法保存到当前标签页的历史。')
 }
 const replacePlan = async (updated: TripPlan, restore = false) => {
   if (restore) openTrip(updated)
