@@ -1,4 +1,4 @@
-import type { JourneyInput, Preferences, TravelLeg } from '@/types'
+import type { Attraction, JourneyInput, Preferences, TravelLeg } from '@/types'
 
 export function newJourney(): JourneyInput {
   return {
@@ -98,4 +98,12 @@ export function routeCost(legs: TravelLeg[], people: number) {
     ' ¥' +
     Number(amount.toFixed(2))
   )
+}
+
+export function hasCurrentPhoto(city: string, attraction: Pick<Attraction, 'name' | 'official_name' | 'photo_verified' | 'photo_revision'>) {
+  const name = (attraction.official_name || attraction.name).normalize('NFKC')
+    .replace(/[\s()·・-]+/g, '').toLowerCase().replace(/^上海市?/, '')
+  const isBund = city.trim().replace(/市$/, '') === '上海' &&
+    /^(外滩(风景区|景区|万国建筑(博览)?群)?|万国建筑博览群|thebund|bund)$/.test(name)
+  return Boolean(attraction.photo_verified && attraction.photo_revision === (isBund ? 3 : 2))
 }

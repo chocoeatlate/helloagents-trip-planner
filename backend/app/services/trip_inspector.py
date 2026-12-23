@@ -8,7 +8,7 @@ from math import comb
 
 from ..models.schemas import Budget, DayPlan, Hotel, TripPlan, TripRequest
 from .amap_service import MapUnavailable, get_amap_service, parse_amap_location, weekly_hours
-from .attraction_photos import PHOTO_REVISION, find_attraction_place, select_attraction_photos
+from .attraction_photos import attraction_photo_revision, find_attraction_place, select_attraction_photos
 from .trip_routes import meters, travel_leg
 from .ticket_prices import UncertainPrice, check_ticket_prices
 from .hotel_selection import proximity, recommend_hotels
@@ -73,17 +73,27 @@ def verified_place(city: str, name: str, include_photos: bool) -> dict:
         parts = [part for part in (poi.get("cityname"), poi.get("adname")) if isinstance(part, str)]
         details["address"] = "".join(part for part in parts if part not in address) + address
     if include_photos:
-        try:
-            selection = select_attraction_photos(city, name)
-        except Exception:
-            # 图片服务与地点核验独立，图片不可用时不影响行程。
-            selection = None
-        if selection and selection.urls and selection.source in ("amap", "unsplash"):
-            details.update(photos=list(selection.urls), image_url=selection.urls[0], photo_verified=True,
-                           photo_source=selection.source, photo_credit=selection.credit, photo_revision=PHOTO_REVISION)
-        else:
-            details.update(photos=[], image_url=None, photo_verified=False, photo_source=None, photo_credit=None)
+        details.update(photo_details(city, name, official))
     return details
+
+
+def photo_details(city: str, name: str, official: str) -> dict:
+    try:
+        selection = select_attraction_photos(city, name)
+    except Exception:
+        # 图片服务与地点核验独立，图片不可用时不影响行程。
+        selection = None
+    if selection and selection.urls and selection.source in ("amap", "unsplash"):
+        return dict(
+            photos=list(selection.urls),
+            image_url=selection.urls[0],
+            photo_verified=True,
+            photo_source=selection.source,
+            photo_credit=selection.credit,
+            photo_revision=attraction_photo_revision(city, official),
+        )
+    return dict(photos=[], image_url=None, photo_verified=False, photo_source=None, photo_credit=None)
+
 
 
 def hotel_nights(days: int) -> int:
@@ -247,12 +257,12 @@ class TripInspector:
         self.minimum = 1
         self.maximum = None
 
-    def _verify(self, plan: TripPlan, editing: bool):
+    def _verify(self, plan: TripPlan, editing: bool, *, photos=True):
         names = list(dict.fromkeys(a.name for d in plan.days for a in d.attractions))
         pending = [name for name in names if name not in self.places]
         failures = []
         with ThreadPoolExecutor(max_workers=4) as pool:
-            lookups = {name: pool.submit(verified_place, plan.city, name, not editing) for name in pending}
+            lookups = {name: pool.submit(verified_place, plan.city, name, photos and not editing) for name in pending}
             for name, lookup in lookups.items():
                 try:
                     self.places[name] = lookup.result()
@@ -266,6 +276,8 @@ class TripInspector:
         for day in plan.days:
             for i, item in enumerate(day.attractions):
                 details = self.places[item.name].copy()
+                if not editing and not photos:
+                    details["description"] = f"高德收录名称为{details['official_name']}。类别为{details['category']}。"
                 if not editing and plan.original_request:
                     req = plan.original_request
                     kind = details.get("poi_type", "")
@@ -288,10 +300,11 @@ class TripInspector:
                 if (not editing and verified.category != "公共商圈" and verified.official_name
                         and name_key(item.name) in name_key(verified.official_name)):
                     verified.name = verified.official_name
-                official = published_hours(verified, day.date)
                 verified.hours_source = ""
-                if official:
-                    verified.weekly_hours, verified.hours_source = official
+                if not (plan.original_request and plan.original_request.journey):
+                    official = published_hours(verified, day.date)
+                    if official:
+                        verified.weekly_hours, verified.hours_source = official
                 day.attractions[i] = verified
 
     def _leg(self, city, a, b, mode, travel_date, departure=""):

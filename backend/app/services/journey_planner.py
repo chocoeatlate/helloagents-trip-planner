@@ -1,6 +1,7 @@
 """目的地停留、行程重排与交付检查。"""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from itertools import islice
@@ -28,8 +29,15 @@ from .schedule_rules import (
     visit_limit,
 )
 from .ticket_prices import published_price
+from .timetable import published_hours
 from .travel_needs import RevisionNeeded, audit, check_intent, priorities, summary
-from .trip_inspector import ReviewError, TripInspector, check_dates, verify_deliverable
+from .trip_inspector import (
+    ReviewError,
+    TripInspector,
+    check_dates,
+    photo_details,
+    verify_deliverable,
+)
 from .trip_routes import units
 from .visit_options import adapt_days, explain, include_required, public_reason
 
@@ -511,11 +519,16 @@ def finish(req, plan, windows, choice, transport, local):
     check_intent(plan)
     if plan.review_issues:
         raise ReviewError("。".join(plan.review_issues))
+    verify_timeline(req, plan, windows, choice)
+    for day in plan.days:
+        for attraction in day.attractions:
+            official = published_hours(attraction, day.date)
+            if official:
+                attraction.weekly_hours, attraction.hours_source = official
     try:
         attach_dining(req.city, plan.days, req, plan.constraints)
     except (ValueError, TimeoutError, ConnectionError):
         notes.append("附近餐厅暂未查到可靠信息，已保留用餐时间。")
-    verify_timeline(req, plan, windows, choice)
 
 
 def prompt(req, transport, windows, catalog, forecast, rules, feedback, previous):
@@ -714,7 +727,7 @@ def plan_journey(owner, req, previous, progress, retry, edited=None):
             if not edited:
                 include_required(plan)
             try:
-                inspector._verify(plan, bool(edited))
+                inspector._verify(plan, bool(edited), photos=False)
             except ReviewError:
                 # 同一批查询中无法确认的可选地点不应阻塞已经核实的必去地点。
                 missing = [
@@ -727,7 +740,7 @@ def plan_journey(owner, req, previous, progress, retry, edited=None):
                 if not any(d.attractions for d in plan.days):
                     raise
                 plan.adjustments.append("部分可选地点暂未核实，已从本次安排中移除。")
-                inspector._verify(plan, False)
+                inspector._verify(plan, False, photos=False)
             if not edited:
                 plan.adjustments.extend(adapt_days(req, plan, preview, catalog, False))
                 if not req.journey.no_stay:
@@ -819,6 +832,17 @@ def plan_journey(owner, req, previous, progress, retry, edited=None):
                     )
                 finish(req, plan, windows, choice, transport, local)
                 ask(lambda: audit(owner.reviewer_agent, req, plan, previous))
+                if not edited:
+                    # 只给通过复核的景点搜图，草稿重试和手动改时不消耗配图额度。
+                    checkpoint()
+                    with ThreadPoolExecutor(max_workers=4) as pool:
+                        pending = [
+                            (a, pool.submit(photo_details, req.city, a.name, a.official_name))
+                            for d in plan.days for a in d.attractions
+                        ]
+                        for attraction, lookup in pending:
+                            for key, value in lookup.result().items():
+                                setattr(attraction, key, value)
                 return plan
             except ServiceUnavailable:
                 raise

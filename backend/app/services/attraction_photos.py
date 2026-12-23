@@ -18,8 +18,10 @@ from .amap_service import (
     search_amap_places,
 )
 from .photo_ranking import (
+    bund_photo_candidate,
     is_amap_image,
     is_museum,
+    is_shanghai_bund,
     rank_amap_photos,
     rank_entrances,
     rank_unsplash_photos,
@@ -28,7 +30,9 @@ from .sight_filter import sight_score, transit_name, transport_poi
 from .trip_routes import meters
 from .unsplash_service import get_unsplash_service
 
-PHOTO_REVISION = 2
+
+def attraction_photo_revision(city: str, name: str) -> int:
+    return 3 if is_shanghai_bund(city, name) else 2
 
 
 _aliases = {
@@ -330,7 +334,6 @@ def _site_photos(city: str, primary: dict, seen: set[str]) -> tuple[tuple[str, s
 # 常见英文译名用于补足图库索引。只有视觉核验通过的照片才能入选。
 _english_names = {
     ("上海", "南京路步行街"): "Nanjing Road pedestrian street Shanghai",
-    ("上海", "外滩"): "The Bund waterfront Shanghai",
     ("上海", "上海博物馆"): "Shanghai Museum People's Square exterior",
     ("上海", "上海博物馆人民广场馆"): "Shanghai Museum People's Square exterior",
     ("上海", "上海博物馆东馆"): "Shanghai Museum East Pudong exterior",
@@ -361,6 +364,9 @@ def _unsplash_selection(
         official if city in official else f"{official} {city}",
         official + " 地标",
     )
+    bund = is_shanghai_bund(city, official)
+    if bund:
+        search_terms = ("Shanghai Bund historic buildings", "上海 外滩 万国建筑群")
     batch = 5
     seen = {exclude} if isinstance(exclude, str) else set(exclude)
     for term in list(dict.fromkeys(t.strip() for t in search_terms if t.strip()))[:3]:
@@ -370,6 +376,7 @@ def _unsplash_selection(
             url = photo.get("url") or ""
             if (
                 not url.startswith("https://images.unsplash.com/")
+                or (bund and not bund_photo_candidate(photo.get("description") or ""))
                 or not photo.get("photographer")
                 or not (photo.get("profile_url") or "").startswith("https://unsplash.com/@")
                 or (photo.get("width") or 0) < 640
@@ -387,7 +394,7 @@ def _unsplash_selection(
             reverse=True,
         )
         candidates = tuple((p["url"], p.get("description") or "") for p in ordered)
-        for start in range(0, min(len(candidates), 10), batch):
+        for start in range(0, min(len(candidates), batch if bund else 10), batch):
             approved = rank_unsplash_photos(city, official, candidates[start : start + batch])
             if approved:
                 return _credited_photo(by_url[approved[0]])
@@ -443,7 +450,8 @@ def _select_photos(city: str, name: str, exclude: str) -> PhotoSelection:
     if name.endswith("商圈") and official != name:
         official = f"{name}（{official}附近）"
     # 简称检索可能只给出一段步行街。按核实过的全名再查同址照片，不改变行程坐标。
-    if official != name and not name.endswith("商圈") and matches[0][0] >= 3:
+    bund = is_shanghai_bund(city, official)
+    if official != name and not name.endswith("商圈") and matches[0][0] >= 3 and not bund:
         additional = [
             (score, p)
             for score, p in _matching_places(city, official)
@@ -451,8 +459,10 @@ def _select_photos(city: str, name: str, exclude: str) -> PhotoSelection:
         ]
         matches = [(5, primary), *additional, *matches[1:]]
     candidates = tuple((u, t) for u, t in _amap_candidates(matches) if _photo_key(u) != exclude)
+    if bund:
+        candidates = tuple((url, title) for url, title in candidates if bund_photo_candidate(title))
     featured, query = rank_amap_photos(city, official, candidates[:8])
-    if not featured and len(candidates) > 8:
+    if not featured and len(candidates) > 8 and not bund:
         featured, fallback_query = rank_amap_photos(city, official, candidates[8:16])
         query = query or fallback_query
     # 场馆主记录经常只有特展和侧墙。即使高德有候选，也比较图库的完整正面照。
@@ -464,6 +474,8 @@ def _select_photos(city: str, name: str, exclude: str) -> PhotoSelection:
         return other
     if featured:
         return PhotoSelection(featured, "amap")
+    if bund:
+        return PhotoSelection()
     extra = tuple(
         (u, t)
         for u, t in _site_photos(city, primary, {url for url, _ in candidates})

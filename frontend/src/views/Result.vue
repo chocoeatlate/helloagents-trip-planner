@@ -463,7 +463,7 @@ import { getAlternativePhoto, getAttractionPhotos, reviewTrip, replanTrip } from
 import JourneyFields from './JourneyFields.vue'
 import PreferenceFields from './PreferenceFields.vue'
 import JourneyResult from './JourneyResult.vue'
-import { cleanJourney, validateStay, preferences, preparePreferences, checkPreferences, legPrice, routeCost } from '@/journey'
+import { cleanJourney, validateStay, preferences, preparePreferences, checkPreferences, legPrice, routeCost, hasCurrentPhoto } from '@/journey'
 import { currentTrip, saveTrip, openTrip } from '@/history'
 import type { Attraction, Pace, DayPlan, HubPrompt, JourneyInput, PhotoCredit, TripPlan } from '@/types'
 
@@ -684,6 +684,9 @@ const scheduleReview = () => {
           draft.attractions[j].visit_period = item.visit_period
           draft.attractions[j].visit_start = item.visit_start
           draft.attractions[j].visit_end = item.visit_end
+          draft.attractions[j].visit_duration = item.visit_duration
+          draft.attractions[j].duration_basis = item.duration_basis
+          draft.attractions[j].duration_source = item.duration_source
           draft.attractions[j].hours_note = item.hours_note
           draft.attractions[j].weekly_hours = item.weekly_hours
           draft.attractions[j].hours_source = item.hours_source
@@ -801,11 +804,11 @@ async function swapPhoto(item: Attraction) {
   }
 }
 
-async function reloadPhoto(name: string, exclude = '', retry = false) {
+async function reloadPhoto(name: string, exclude = '', retry = false, official = name) {
   const plan = tripPlan.value
   if (!plan) return
   attractionPhotos.value.delete(name)
-  const { photos, credit } = await getAttractionPhotos(plan.city, name, exclude, retry)
+  const { photos, credit } = await getAttractionPhotos(plan.city, official, exclude, retry)
     .catch(() => ({ photos: [], credit: undefined }))
   if (tripPlan.value === plan) setPhotos(name, photos, credit)
 }
@@ -814,19 +817,19 @@ async function loadAttractionPhotos() {
   const plan = tripPlan.value
   if (!plan) return
   const unique = new Map(plan.days.flatMap(day => day.attractions.map(item => [item.name, item] as const)))
-  const missing: {name: string; exclude: string}[] = []
+  const missing: {name: string; official: string; exclude: string}[] = []
   for (const item of unique.values()) {
-    const verified = item.photo_verified && item.photo_revision === 2
+    const verified = hasCurrentPhoto(plan.city, item)
     if (verified && item.photos?.length) {
       setPhotos(item.name, item.photos, item.photo_credit)
       if (attractionPhotos.value.get(item.name)?.length) continue
     }
     attractionPhotos.value.delete(item.name)
-    missing.push({ name: item.name, exclude: verified ? item.photos?.[0] ?? '' : '' })
+    missing.push({ name: item.name, official: item.official_name || item.name, exclude: verified ? item.photos?.[0] ?? '' : '' })
   }
   // 已有照片直接显示。缺图景点分批补查，避免集中请求外部服务。
   for (let i = 0; i < missing.length && tripPlan.value === plan; i += 2) {
-    await Promise.all(missing.slice(i, i + 2).map(({ name, exclude }) => reloadPhoto(name, exclude)))
+    await Promise.all(missing.slice(i, i + 2).map(({ name, official, exclude }) => reloadPhoto(name, exclude, false, official)))
   }
 }
 

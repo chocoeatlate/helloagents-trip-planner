@@ -7,6 +7,7 @@ import {
   legPrice,
   routeCost,
   cleanJourney,
+  hasCurrentPhoto,
 } from '../src/journey.ts'
 
 test('preserves custom preferences, clears hidden fields, and leaves original untouched', () => {
@@ -51,4 +52,12 @@ test('replan keeps chosen hubs and drops legacy hotel policy without changing hi
   assert.equal(draft.departure_id, 'b')
   assert.equal('policy' in draft, false)
   assert.equal(prior.policy.checkin, '14:00')
+})
+
+test('historic trip photos for the Shanghai Bund require the updated subject check', () => {
+  const photo = { name: '外滩', official_name: '上海外滩（万国建筑博览群）', photo_verified: true, photo_revision: 2 }
+  assert.equal(hasCurrentPhoto('上海市', photo), false)
+  assert.equal(hasCurrentPhoto('上海市', { ...photo, photo_revision: 3 }), true)
+  assert.equal(hasCurrentPhoto('上海市', { ...photo, official_name: '北外滩' }), true)
+  assert.equal(hasCurrentPhoto('宁波市', { ...photo, official_name: '老外滩' }), true)
 })

@@ -8,7 +8,6 @@ from .timetable import (
     clock,
     hours_for,
     needs_verified_hours,
-    published_hours,
     weather_level,
 )
 from .travel_needs import matches_required, name_key
@@ -194,10 +193,6 @@ def adapt_days(req, plan, windows, catalog, editing):
         notes.append(f"{windows[old].date} {item.name}{why}，改到 {windows[target].date}。")
     for day, items in zip(plan.days, occupied):
         day.attractions = items
-        for item in items:
-            hours = published_hours(item, day.date)
-            if hours:
-                item.weekly_hours, item.hours_source = hours
     return notes
 
 

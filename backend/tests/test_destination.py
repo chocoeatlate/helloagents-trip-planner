@@ -301,6 +301,23 @@ class DestinationTests(unittest.TestCase):
         self.assertEqual(p.days[0].attractions[0].name, PARK)
         self.assertIn("闭馆", "".join(p.journey["explanations"]))
 
+    def test_photo_lookup_waits_for_review_and_only_searches_retained_sights(self):
+        self.hours[MUSEUM] = "周一闭馆"
+        photo = PhotoSelection(("https://images.unsplash.com/photo-verified",), "unsplash")
+
+        def after_review(city, name):
+            self.owner.reviewer_agent.run.assert_called()
+            self.assertEqual(name, PARK)
+            return photo
+
+        self.photos.side_effect = after_review
+        plan = self.generate(request(), [[MUSEUM, PARK]], [PARK])
+        self.photos.assert_called_once()
+        self.assertEqual(plan.days[0].attractions[0].photos, list(photo.urls))
+        self.photos.reset_mock()
+        self.owner.review_journey(plan)
+        self.photos.assert_not_called()
+
     def test_closed_every_day_only_suggests(self):
         self.hours[MUSEUM] = "周一闭馆"
         req = request()
@@ -308,6 +325,25 @@ class DestinationTests(unittest.TestCase):
             self.generate(req, [[MUSEUM]], [MUSEUM])
         self.assertEqual(req.free_text_input, "必须去甲博物馆")
         self.owner.reviewer_agent.run.assert_not_called()
+        self.photos.assert_not_called()
+
+    def test_date_limited_hours_do_not_override_map_hours_after_moving_a_visit(self):
+        self.hours[MUSEUM] = "13:00-17:00"
+
+        def dated_notice(item, day):
+            if item.name == MUSEUM and day == MON:
+                return ("周一闭馆；周二 09:00-17:00", "https://example.test/notice")
+            return None
+
+        with (
+            patch("app.services.timetable.published_hours", side_effect=dated_notice),
+            patch("app.services.journey_planner.published_hours", side_effect=dated_notice),
+        ):
+            plan = self.generate(request(overnight=True), [[MUSEUM], [PARK]], [MUSEUM])
+        museum = next(a for a in plan.days[1].attractions if a.name == MUSEUM)
+        self.assertGreaterEqual(museum.visit_start, "13:00")
+        self.assertEqual(museum.weekly_hours, "13:00-17:00")
+        self.assertFalse(museum.hours_source)
 
     def test_fixed_day_not_silently_changed(self):
         self.hours[MUSEUM] = "周一闭馆；周二 09:00-17:00"
@@ -951,6 +987,80 @@ class AttractionPhotoTests(unittest.TestCase):
         ):
             self.assertEqual(_select_photos("上海", "无法核实的景点", "").urls, ())
             service.assert_not_called()
+
+
+class BundPhotoTests(unittest.TestCase):
+    def test_bund_requires_west_bank_as_picture_subject(self):
+        from app.services import photo_ranking as ranking
+
+        west = "https://store.is.autonavi.com/west.jpg"
+        east = "https://store.is.autonavi.com/east.jpg"
+        pictures = ((west, "外滩"), (east, "外滩"))
+        response = Mock()
+        with (
+            patch.object(ranking, "getenv", side_effect=lambda key: {
+                "LLM_BASE_URL": ranking.ECNU_API, "LLM_API_KEY": "offline-key",
+            }.get(key)),
+            patch.object(ranking.requests, "post", return_value=response) as post,
+        ):
+            self.addCleanup(ranking._rank.cache_clear)
+            for result, expected in (
+                ({"featured": [2, 1], "bund_subjects": [1, True]}, (west,)),
+                ({"featured": [2]}, ()),
+            ):
+                ranking._rank.cache_clear()
+                response.json.return_value = {
+                    "choices": [{"message": {"content": json.dumps(result)}}],
+                }
+                self.assertEqual(ranking.rank_amap_photos("上海市", "上海外滩", pictures)[0], expected)
+            self.assertEqual(post.call_count, 2)
+            prompt = post.call_args.kwargs["json"]["messages"][0]["content"][0]["text"]
+            self.assertIn("黄浦江西岸", prompt)
+            self.assertIn("即使照片站在外滩拍", prompt)
+
+    def test_bund_swap_filters_known_skyline_and_uses_focused_search(self):
+        from app.services import attraction_photos as photos
+
+        skyline = "https://images.unsplash.com/photo-east"
+        facade = "https://images.unsplash.com/photo-west"
+        with (
+            patch.object(photos, "get_unsplash_service") as service,
+            patch.object(photos, "rank_unsplash_photos", return_value=(facade,)) as rank,
+            patch.object(photos, "_matching_places") as amap,
+        ):
+            search = service.return_value.search_photos
+            search.return_value = [
+                dict(url=url, description=title, width=1200, height=800,
+                     photographer="测试作者", profile_url="https://unsplash.com/@test")
+                for url, title in [(skyline, "从外滩看陆家嘴天际线"), (facade, "外滩海关大楼")]
+            ]
+            result = photos.select_alternative_photo("上海市", "外滩（万国建筑博览群）", [])
+            self.assertEqual(result.urls, (facade,))
+            search.assert_called_once_with("Shanghai Bund historic buildings", per_page=15)
+            self.assertEqual(rank.call_args.args[-1], ((facade, "外滩海关大楼"),))
+            amap.assert_not_called()
+            rank.reset_mock()
+            search.reset_mock()
+            search.return_value = search.return_value[:1]
+            self.assertFalse(photos.select_alternative_photo("上海", "外滩", []).urls)
+            self.assertEqual(search.call_count, 2)
+            rank.assert_not_called()
+
+    def test_bund_reuses_verified_amap_photo_without_unsplash_search(self):
+        from app.services import attraction_photos as photos
+
+        west = "https://store.is.autonavi.com/west.jpg"
+        images = ((west, "外滩海关大楼"), ("https://store.is.autonavi.com/east.jpg", "东方明珠"))
+        with (
+            patch.object(photos, "_matching_places", return_value=[(5, {"name": "外滩风景区"})]) as amap,
+            patch.object(photos, "_amap_candidates", return_value=images),
+            patch.object(photos, "rank_amap_photos", return_value=((west,), "")) as rank,
+            patch.object(photos, "get_unsplash_service") as unsplash,
+        ):
+            self.assertEqual(photos._select_photos("上海", "外滩", ""), PhotoSelection((west,), "amap"))
+            amap.assert_called_once()
+            rank.assert_called_once_with("上海", "外滩风景区", images[:1])
+            unsplash.assert_not_called()
 
 
 class HubTests(unittest.TestCase):
