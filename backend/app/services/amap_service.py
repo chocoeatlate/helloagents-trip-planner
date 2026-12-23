@@ -115,12 +115,22 @@ def same_city(poi: dict, city: str) -> bool:
 
 
 @lru_cache(maxsize=256)
-def city_center(city: str) -> Location | None:
+def _district(city: str) -> dict:
     records = _amap_query("config/district", keywords=city, subdistrict=0, extensions="base")
-    for area in records.get("districts") or []:
-        if area.get("name", "").removesuffix("市") == city.removesuffix("市"):
-            return parse_amap_location(area.get("center"))
-    return None
+    return next(
+        (area for area in records.get("districts") or []
+         if area.get("name", "").removesuffix("市") == city),
+        {},
+    )
+
+
+def city_center(city: str) -> Location | None:
+    return parse_amap_location(_district(city.strip().removesuffix("市")).get("center"))
+
+
+@lru_cache(maxsize=128)
+def _city_forecasts(adcode: str, bucket: int) -> list[dict]:
+    return _amap_query("weather/weatherInfo", city=adcode, extensions="all").get("forecasts") or []
 
 
 def nearby_places(city: str, point: Location, types: str, radius: int, keyword: str = "") -> list[dict]:
@@ -216,9 +226,17 @@ class AmapService:
         return pois
 
     def get_weather(self, city: str) -> list[WeatherInfo]:
-        forecasts = _amap_query("weather/weatherInfo", city=city, extensions="all").get("forecasts") or []
-        match = next((row for row in forecasts if same_city({"cityname": row.get("city")}, city)
-                      or str(row.get("adcode")) == city), None)
+        city = city.strip().removesuffix("市")
+        code_given = len(city) == 6 and city.isascii() and city.isdecimal()
+        adcode = city if code_given else str(_district(city).get("adcode") or "")
+        if len(adcode) != 6 or not adcode.isascii() or not adcode.isdecimal():
+            return []
+        forecasts = _city_forecasts(adcode, int(time.monotonic() // 1800))
+        match = next(
+            (row for row in forecasts
+             if str(row.get("adcode")) == adcode or same_city({"cityname": row.get("city")}, city)),
+            None,
+        )
         if match is None:
             return []
         return [

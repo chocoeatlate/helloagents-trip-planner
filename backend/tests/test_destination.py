@@ -989,6 +989,37 @@ class AttractionPhotoTests(unittest.TestCase):
             service.assert_not_called()
 
 
+class WeatherTests(unittest.TestCase):
+    def test_weather_queries_adcode_and_reuses_district_and_forecast(self):
+        from app.services import amap_service as amap
+
+        amap._district.cache_clear()
+        amap._city_forecasts.cache_clear()
+        self.addCleanup(amap._district.cache_clear)
+        self.addCleanup(amap._city_forecasts.cache_clear)
+        district = {"districts": [{"name": "成都市", "adcode": "510100", "center": "104.06,30.67"}]}
+        forecasts = {
+            "forecasts": [
+                {"city": "绵阳市", "adcode": "510700", "casts": []},
+                {"city": "成都市", "adcode": "510100", "casts": [{
+                    "date": MON, "dayweather": "小雨", "nightweather": "阴",
+                    "daytemp": "10", "nighttemp": "4", "daywind": "北", "daypower": "≤3",
+                }]},
+            ],
+        }
+        with patch.object(amap, "_amap_query", side_effect=[district, forecasts]) as request:
+            self.assertEqual(amap.city_center("成都").longitude, 104.06)
+            service = amap.AmapService()
+            weather = service.get_weather(" 成都市 ")
+            self.assertEqual(service.get_weather("成都"), weather)
+            self.assertEqual(service.get_weather("510100"), weather)
+        self.assertEqual(request.call_count, 2)
+        request.assert_called_with("weather/weatherInfo", city="510100", extensions="all")
+        self.assertEqual([(item.date, item.day_weather, item.night_temp) for item in weather], [
+            (MON, "小雨", 4),
+        ])
+
+
 class BundPhotoTests(unittest.TestCase):
     def test_bund_requires_west_bank_as_picture_subject(self):
         from app.services import photo_ranking as ranking

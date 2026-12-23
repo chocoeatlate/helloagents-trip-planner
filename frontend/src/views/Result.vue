@@ -81,7 +81,7 @@
                 第{{ day.day_index + 1 }}天
               </a-menu-item>
             </a-sub-menu>
-            <a-menu-item key="weather" v-if="tripPlan.weather_info && tripPlan.weather_info.length > 0">
+            <a-menu-item key="weather">
               <span>🌤️ 天气信息</span>
             </a-menu-item>
           </a-menu>
@@ -394,40 +394,80 @@
                 </a-descriptions>
               </a-card>
 
+              <a-divider v-if="day.meals.length" orientation="left">🍽️ 用餐推荐</a-divider>
+              <div v-if="day.meals.length && (checking || reviewError)" class="review-state">
+                {{ checking ? '正在更新用餐推荐…' : '用餐推荐暂未更新' }}
+              </div>
+              <template v-else-if="day.meals.length">
+                <section v-for="(meal, index) in day.meals" :key="index" class="meal-block">
+                  <div class="meal-heading">
+                    <strong>{{ mealLabels[meal.type] || meal.name }} · {{ meal.area && meal.area !== '自行安排' ? '推荐在' + meal.area + '附近用餐' : '就近自选' }}</strong>
+                    <span v-if="meal.estimated_cost != null">人均预留 ¥{{ meal.estimated_cost }}</span>
+                  </div>
+                  <div v-if="meal.business_area" class="meal-area">推荐商圈 · {{ meal.business_area }}</div>
+                  <div v-if="meal.restaurants?.length" class="restaurant-list">
+                    <article v-for="shop in meal.restaurants.slice(0, 3)" :key="shop.poi_id" class="restaurant">
+                      <div class="shop-price">
+                        <strong>{{ shop.per_person == null ? '人均待核实' : '人均约 ¥' + shop.per_person }}</strong>
+                        <span v-if="shop.rating">★ 高德 {{ shop.rating.toFixed(1) }} 分</span>
+                      </div>
+                      <a :href="'https://uri.amap.com/marker?position=' + shop.location.longitude + ',' + shop.location.latitude + '&name=' + encodeURIComponent(shop.name)"
+                        target="_blank" rel="noopener noreferrer">{{ shop.name }} ↗</a>
+                      <div class="cost-note">
+                        {{ shop.cuisine }} · 距用餐区域参考点 {{ distance(shop.distance_m) }}（直线）
+                      </div>
+                      <div v-if="!shop.hours" class="cost-note">营业时间待确认</div>
+                      <div v-if="shop.address" class="cost-note">{{ shop.address }}</div>
+                    </article>
+                  </div>
+                  <div v-else-if="meal.area && meal.area !== '自行安排'" class="cost-note">附近暂无合适的门店，可自行选择。</div>
+                </section>
+                <p v-if="day.meals.some(meal => meal.restaurants?.length)" class="cost-note">
+                  门店仅供参考，可自由选择。用餐时间已预留，到店绕行请自行安排。
+                </p>
+              </template>
+
             </a-collapse-panel>
           </a-collapse>
         </a-card>
 
-        <a-card id="weather" v-if="tripPlan.weather_info && tripPlan.weather_info.length > 0" title="天气信息" style="margin-top: 20px" :bordered="false">
-        <a-list
-          :data-source="tripPlan.weather_info"
-          :grid="{ gutter: 16, column: 3 }"
-        >
-          <template #renderItem="{ item }">
-            <a-list-item>
-              <a-card size="small" class="weather-card">
-                <div class="weather-date">{{ item.date }}</div>
-                <div class="weather-info-row">
-                  <span class="weather-icon">☀️</span>
-                  <div>
-                    <div class="weather-label">白天</div>
-                    <div class="weather-value">{{ item.day_weather }} {{ item.day_temp == null ? '' : item.day_temp + '°C' }}</div>
-                  </div>
-                </div>
-                <div class="weather-info-row">
-                  <span class="weather-icon">🌙</span>
-                  <div>
-                    <div class="weather-label">夜间</div>
-                    <div class="weather-value">{{ item.night_weather }} {{ item.night_temp == null ? '' : item.night_temp + '°C' }}</div>
-                  </div>
-                </div>
-                <div class="weather-wind">
-                  💨 {{ item.wind_direction }} {{ item.wind_power }}
-                </div>
-              </a-card>
-            </a-list-item>
-          </template>
-        </a-list>
+        <a-card id="weather" title="🌤️ 天气信息" :bordered="false" class="weather-section">
+          <p class="cost-note">高德天气预报</p>
+          <a-list :data-source="weatherByDay" :grid="{ gutter: 16, xs: 1, sm: 2, lg: 3 }">
+            <template #renderItem="{ item }">
+              <a-list-item>
+                <a-card size="small" class="weather-card">
+                  <div class="weather-date">{{ item.date }}</div>
+                  <template v-if="item.forecast">
+                    <div class="weather-info-row">
+                      <span class="weather-icon">☀️</span>
+                      <div>
+                        <div class="weather-label">白天</div>
+                        <div class="weather-value">
+                          {{ item.forecast.day_weather }}
+                          {{ item.forecast.day_temp == null ? '' : item.forecast.day_temp + '°C' }}
+                        </div>
+                      </div>
+                    </div>
+                    <div class="weather-info-row">
+                      <span class="weather-icon">🌙</span>
+                      <div>
+                        <div class="weather-label">夜间</div>
+                        <div class="weather-value">
+                          {{ item.forecast.night_weather }}
+                          {{ item.forecast.night_temp == null ? '' : item.forecast.night_temp + '°C' }}
+                        </div>
+                      </div>
+                    </div>
+                    <div v-if="item.forecast.wind_direction || item.forecast.wind_power" class="weather-wind">
+                      💨 {{ item.forecast.wind_direction }} {{ item.forecast.wind_power }}
+                    </div>
+                  </template>
+                  <p v-else class="cost-note">暂无该日预报</p>
+                </a-card>
+              </a-list-item>
+            </template>
+          </a-list>
         </a-card>
       </div>
     </div>
@@ -469,6 +509,10 @@ import type { Attraction, Pace, DayPlan, HubPrompt, JourneyInput, PhotoCredit, T
 
 const router = useRouter()
 const tripPlan = ref<TripPlan | null>(null)
+const weatherByDay = computed(() => {
+  const forecasts = new Map(tripPlan.value?.weather_info?.map(item => [item.date, item]))
+  return (tripPlan.value?.days ?? []).map(({ date }) => ({ date, forecast: forecasts.get(date) }))
+})
 const editMode = ref(false)
 const previousPlan = ref<TripPlan | null>(null)
 const changes = ref('')
@@ -633,6 +677,7 @@ const timeBreakdown = (day: DayPlan) => {
   return '游览 ' + duration(visits) + ' · 交通 ' + duration(travel)
     + (waiting ? ' · 等候及自由时间 ' + duration(waiting) : '')
 }
+const mealLabels = { breakfast: '早餐', lunch: '午餐', dinner: '晚餐', snack: '小吃' }
 const distance = (meters: number) => meters < 1000 ? meters + ' 米' : (meters / 1000).toFixed(1) + ' 公里'
 
 const resetReview = () => {
@@ -1308,6 +1353,21 @@ const addAttractionMarkers = (AMap: any) => {
 .walk { font-size: 13px; color: #526379; margin: 5px 0; }
 .leg > strong { white-space: nowrap; }
 .leg-totals, .limit-row { font-weight: 600; flex-wrap: wrap; color: #2459a6; }
+.meal-block { margin: 16px 0; break-inside: avoid; }
+.meal-heading, .shop-price {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-bottom: 8px;
+}
+.meal-heading { color: #24496d; font-size: 15px; }
+.meal-area { margin-bottom: 10px; color: #526379; font-size: 14px; }
+.restaurant-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 10px; }
+.restaurant { padding: 12px; border: 1px solid #dce4ed; border-radius: 10px; background: white; overflow-wrap: anywhere; }
+.restaurant a { font-weight: 600; color: #215594; }
+.shop-price span { font-size: 13px; color: #8a5200; font-weight: 600; }
+.weather-section { margin-top: 20px; }
 .cost-note { font-size: 13px; color: #526379; margin-top: 5px; }
 .excess { color: #b42318; }
 
