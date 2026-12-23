@@ -34,8 +34,21 @@ app.include_router(map_routes.router, prefix="/api")
 
 @app.on_event("startup")
 async def startup_event():
-    """启动前检查配置。"""
+    """检查配置并显示后端入口。"""
     validate_config()
+    host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(settings.host, settings.host)
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    base_url = f"http://{host}:{settings.port}"
+    print(
+        f"\n{settings.app_name} v{settings.app_version}\n"
+        f"后端地址    {base_url}\n"
+        f"API 前缀    {base_url}/api\n"
+        f"API 文档    {base_url}{app.docs_url}\n"
+        f"ReDoc       {base_url}{app.redoc_url}\n"
+        f"OpenAPI     {base_url}{app.openapi_url}\n",
+        flush=True,
+    )
 
 
 @app.get("/")

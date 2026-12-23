@@ -104,7 +104,7 @@ py -3.13 -m venv .venv
 if (!(Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-填写 `backend/.env` 后运行 `.\.venv\Scripts\python.exe run.py`，打开 [接口文档](http://127.0.0.1:8000/docs)。直接调用虚拟环境的 Python 即可，无需运行激活脚本。
+填写 `backend/.env` 后运行 `.\.venv\Scripts\python.exe run.py`。配置检查通过后，终端会显示后端地址、API 前缀和文档链接。默认文档入口为 [Swagger UI](http://127.0.0.1:8000/docs) 和 [ReDoc](http://127.0.0.1:8000/redoc)。直接调用虚拟环境的 Python 即可，无需运行激活脚本。
 
 | 变量 | 用途 |
 | --- | --- |
