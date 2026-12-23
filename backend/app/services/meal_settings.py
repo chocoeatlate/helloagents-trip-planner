@@ -5,6 +5,7 @@ MEALS = {"breakfast": ("早餐", 40, 30), "lunch": ("午餐", 70, 80), "dinner":
 MEAL_WINDOWS = {
     "breakfast": ("06:30", "09:00"),
     "lunch": ("11:00", "13:00"),
-    "dinner": ("17:00", "24:00"),
+    "dinner": ("17:00", "19:00"),
 }
-MINIMUM_MEAL_MINUTES = {"breakfast": 30, "lunch": 45, "dinner": 45}
+LATE_BREAKFAST_END = "10:45"
+MIN_PARTIAL_MEAL_MINUTES = 15

@@ -6,7 +6,12 @@ from datetime import datetime, timedelta
 from ..models.schemas import Meal
 from .amap_service import MapUnavailable
 from .connections import event, latest_departure, minutes, moment, plus, stamp
-from .meal_settings import MEAL_WINDOWS, MEALS, MINIMUM_MEAL_MINUTES
+from .meal_settings import (
+    LATE_BREAKFAST_END,
+    MEAL_WINDOWS,
+    MEALS,
+    MIN_PARTIAL_MEAL_MINUTES,
+)
 from .schedule_rules import (
     daily_bounds,
     required_name,
@@ -27,10 +32,11 @@ from .trip_inspector import ReviewError, half_days
 from .trip_routes import for_party, meters
 
 
-def meal_bounds(day, kind):
+def meal_bounds(day, kind, *, late_breakfast=False):
     first, last = MEAL_WINDOWS[kind]
-    midnight = moment(day, "00:00")
-    return moment(day, first), (midnight + timedelta(days=1) if last == "24:00" else moment(day, last))
+    if kind == "breakfast" and late_breakfast:
+        last = LATE_BREAKFAST_END
+    return moment(day, first), moment(day, last)
 
 
 @dataclass
@@ -47,6 +53,7 @@ class Window:
     allow_visits: bool = True
     visit_end: datetime | None = None
     meal_lengths: dict[str, int] = field(default_factory=dict)
+    late_breakfast: bool = False
 
     def meal_minutes(self, kind):
         return self.meal_lengths.get(kind, MEALS[kind][1])
@@ -99,9 +106,6 @@ def build_windows(req, choice):
         direct = False
         if date == first:
             start = choice.start
-            if start.hour >= 19:
-                # 晚到仍可就餐。夜间游览截止保持不变。
-                end = max(end, min(midnight + timedelta(days=1), plus(start, MEALS["dinner"][1])))
             if not overnight:
                 origin, finish = choice.entry, None
             if first != choice.last or choice.end > moment(date, "08:00"):
@@ -112,7 +116,7 @@ def build_windows(req, choice):
                 start = plus(midnight, earliest) if earliest is not None else moment(date, "08:00")
                 breakfast_start, breakfast_end = meal_bounds(date, "breakfast")
                 overlap = minutes(max(breakfast_start, arrival), min(breakfast_end, departure))
-                if earliest is None and overlap >= MINIMUM_MEAL_MINUTES["breakfast"]:
+                if earliest is None and overlap >= MIN_PARTIAL_MEAL_MINUTES:
                     breakfast_length = min(overlap, MEALS["breakfast"][1])
                     start = min(start, max(moment(date, "06:30"), plus(limit, -breakfast_length)))
                 start = min(limit, start)
@@ -128,10 +132,20 @@ def build_windows(req, choice):
         late = start >= moment(date, "21:00") or end <= moment(date, "07:30")
         normal = date != first and date != choice.last and not half
         meal_lengths = {}
+        late_breakfast = False
         for kind, (_, length, _) in MEALS.items():
             begins, closes = meal_bounds(date, kind)
-            overlap = minutes(max(begins, start, arrival), min(closes, end, departure))
-            if overlap >= MINIMUM_MEAL_MINUTES[kind]:
+            if min(closes, departure) <= max(begins, arrival):
+                continue
+            meal_start = max(begins, start, arrival)
+            overlap = minutes(meal_start, min(closes, end, departure))
+            if kind == "breakfast" and overlap < 30:
+                extended_end = min(moment(date, LATE_BREAKFAST_END), end, departure)
+                extended = minutes(meal_start, extended_end)
+                if extended > overlap and extended >= MIN_PARTIAL_MEAL_MINUTES:
+                    overlap = extended
+                    late_breakfast = True
+            if overlap >= MIN_PARTIAL_MEAL_MINUTES:
                 meal_lengths[kind] = min(length, overlap)
         windows.append(
             Window(
@@ -147,6 +161,7 @@ def build_windows(req, choice):
                 not late,
                 min(end, last_visit),
                 meal_lengths,
+                late_breakfast,
             )
         )
     return windows
@@ -243,20 +258,32 @@ def meals_for_order(req, day, window, order, rules):
             reservations.append((start, plus(start, item.visit_duration)))
     if not reservations:
         return window
-    lengths = {}
-    for kind in window.meals:
-        first, last = meal_bounds(day.date, kind)
+    reservations.sort()
+
+    def longest_gap(first, last):
         cursor, end = max(first, window.start), min(last, window.end)
         longest = 0
-        for start, finish in sorted(reservations):
+        for start, finish in reservations:
             if finish <= cursor or start >= end:
                 continue
             longest = max(longest, minutes(cursor, start))
             cursor = max(cursor, finish)
-        length = min(window.meal_minutes(kind), max(longest, minutes(cursor, end)))
-        if length >= MINIMUM_MEAL_MINUTES[kind]:
+        return max(longest, minutes(cursor, end))
+
+    lengths = {}
+    late_breakfast = window.late_breakfast
+    for kind in window.meals:
+        first, last = meal_bounds(day.date, kind, late_breakfast=late_breakfast)
+        available = longest_gap(first, last)
+        if kind == "breakfast" and available < 30 and not late_breakfast:
+            extended = longest_gap(first, moment(day.date, LATE_BREAKFAST_END))
+            if extended > available and extended >= MIN_PARTIAL_MEAL_MINUTES:
+                available = extended
+                late_breakfast = True
+        length = min(window.meal_minutes(kind), available)
+        if length >= MIN_PARTIAL_MEAL_MINUTES:
             lengths[kind] = length
-    return replace(window, meals=list(lengths), meal_lengths=lengths)
+    return replace(window, meals=list(lengths), meal_lengths=lengths, late_breakfast=late_breakfast)
 
 
 def place_day(req, day, window, order, inspector, rules):
@@ -320,7 +347,7 @@ def place_day(req, day, window, order, inspector, rules):
             current = target
 
     def bounds(kind):
-        return meal_bounds(day.date, kind)
+        return meal_bounds(day.date, kind, late_breakfast=window.late_breakfast)
 
     def eat(kind, index, *, at_latest=None):
         nonlocal current
@@ -356,7 +383,9 @@ def place_day(req, day, window, order, inspector, rules):
             event(
                 current,
                 plus(current, length),
-                f"{label} · {previous.name}附近" if previous else f"{label} · 自行选择",
+                f"{label} · 建议在{previous.name}附近用餐"
+                if previous
+                else f"{label} · 就近自选用餐地点",
                 "时间和餐费预留",
             )
         )

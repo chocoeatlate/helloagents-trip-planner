@@ -351,7 +351,9 @@ def _photo_key(url: str) -> str:
     return (parts.hostname or "") + parts.path
 
 
-def _unsplash_selection(city: str, official: str, query: str, exclude="") -> PhotoSelection:
+def _unsplash_selection(
+    city: str, official: str, query: str, exclude: str | tuple[str, ...] = ""
+) -> PhotoSelection:
     alias = _english_names.get((city, re.sub(r"[\s()（）]", "", official)), "")
     search_terms = (
         alias,
@@ -360,7 +362,7 @@ def _unsplash_selection(city: str, official: str, query: str, exclude="") -> Pho
         official + " 地标",
     )
     batch = 5
-    seen = {exclude}
+    seen = {exclude} if isinstance(exclude, str) else set(exclude)
     for term in list(dict.fromkeys(t.strip() for t in search_terms if t.strip()))[:3]:
         rows = get_unsplash_service().search_photos(term, per_page=15)
         by_url = {}
@@ -390,6 +392,17 @@ def _unsplash_selection(city: str, official: str, query: str, exclude="") -> Pho
             if approved:
                 return _credited_photo(by_url[approved[0]])
     return PhotoSelection()
+
+
+def select_alternative_photo(city: str, name: str, excluded: list[str]) -> PhotoSelection:
+    """使用行程已有的地点名称搜索 Unsplash，复用配图的视觉核验。"""
+    city = city.strip().removesuffix("市")
+    name = name.strip()
+    if not name or transit_name(name):
+        return PhotoSelection()
+    official = _aliases.get((city, _local_name(name, city)), name)
+    seen = tuple(_photo_key(url) for url in excluded[:24])
+    return _unsplash_selection(city, official, "", seen)
 
 
 def _credited_photo(photo: dict) -> PhotoSelection:

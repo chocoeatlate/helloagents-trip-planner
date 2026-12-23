@@ -111,6 +111,16 @@ export async function getAttractionPhotos(city: string, name: string, exclude = 
   return { photos: data.data?.photo_urls ?? [], credit: data.data?.credit ?? undefined }
 }
 
+export async function getAlternativePhoto(city: string, name: string, exclude: string[]) {
+  const params = new URLSearchParams({ city, name })
+  for (const url of exclude) params.append('exclude', url)
+  const { data } = await apiClient.get('/api/poi/photo/alternative', { params })
+  return {
+    photos: (data.data?.photo_urls ?? []) as string[],
+    credit: (data.data?.credit ?? undefined) as PhotoCredit | undefined,
+  }
+}
+
 function inputError(detail: any): string {
   if (typeof detail === 'string') return detail
   const first = detail?.[0]

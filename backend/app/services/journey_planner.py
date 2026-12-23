@@ -369,7 +369,9 @@ def verify_timeline(req, plan, windows, choice):
             if isinstance(activity, Attraction) and plus(start, length) > choice.end:
                 raise ReviewError("景点结束时间过晚，请提前游览")
             if not isinstance(activity, Attraction):
-                meal_start, meal_end = meal_bounds(day.date, activity.type)
+                meal_start, meal_end = meal_bounds(
+                    day.date, activity.type, late_breakfast=meal_window.late_breakfast
+                )
                 if (
                     start < meal_start
                     or plus(start, length) > meal_end

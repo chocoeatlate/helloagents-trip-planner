@@ -320,11 +320,17 @@
                           {{ item.ticket_source ? '参考票价 ¥' + item.ticket_price : item.ticket_price ? '门票预留 ¥' + item.ticket_price : item.category === '公共商圈' ? '公共区域' : '票价待核实' }}
                         </div>
                       </div>
-                      <p v-if="attractionPhotos.get(item.name)?.length && photoCredits.has(item.name)" class="photo-credit">
-                        照片由
-                        <a :href="photoCredits.get(item.name)?.profile_url" target="_blank" rel="noopener noreferrer">{{ photoCredits.get(item.name)?.photographer }}</a>
-                        提供 · <a href="https://unsplash.com/?utm_source=helloagents_trip_planner&amp;utm_medium=referral" target="_blank" rel="noopener noreferrer">Unsplash</a>
-                      </p>
+                      <div v-if="attractionPhotos.get(item.name)?.length" class="photo-actions">
+                        <a-button size="small" :loading="switchingPhotos.has(item.name)"
+                          :aria-label="'更换' + item.name + '照片'" @click="swapPhoto(item)">
+                          换一张
+                        </a-button>
+                        <p v-if="photoCredits.has(item.name)" class="photo-credit">
+                          照片由
+                          <a :href="photoCredits.get(item.name)?.profile_url" target="_blank" rel="noopener noreferrer">{{ photoCredits.get(item.name)?.photographer }}</a>
+                          提供 · <a href="https://unsplash.com/?utm_source=helloagents_trip_planner&amp;utm_medium=referral" target="_blank" rel="noopener noreferrer">Unsplash</a>
+                        </p>
+                      </div>
 
                       <template v-if="!checking && !reviewError && item.visit_start">
                         <strong>{{ item.visit_period }} {{ item.visit_start }}–{{ item.visit_end }} · 计划游览</strong>
@@ -388,33 +394,6 @@
                 </a-descriptions>
               </a-card>
 
-              <!-- 餐饮安排 -->
-              <a-divider v-if="day.meals.length" orientation="left">🍽️ 用餐推荐</a-divider>
-              <div v-if="checking || reviewError" class="review-state">{{ checking ? '正在查询附近餐厅…' : '用餐建议暂未更新' }}</div>
-              <template v-else>
-                <section v-for="(meal, index) in day.meals" :key="index" class="meal-block">
-                  <div class="meal-heading">
-                    <strong>{{ getMealLabel(meal.type) }} · {{ meal.area === '自行安排' ? '自行安排' : '推荐在' + (meal.area || mealArea(day, meal.type)) + '附近用餐' }}</strong>
-                    <span><template v-if="meal.minutes">{{ meal.start_time }} · {{ meal.minutes }} 分钟 · </template>人均预留 ¥{{ meal.estimated_cost }}</span>
-                  </div>
-                  <div v-if="meal.business_area" class="meal-area">推荐商圈 · {{ meal.business_area }}</div>
-                  <div v-if="meal.restaurants?.length" class="restaurant-list">
-                    <article v-for="shop in meal.restaurants" :key="shop.poi_id" class="restaurant">
-                      <div class="shop-price">
-                        <strong>{{ shop.per_person ? '人均约 ¥' + shop.per_person : '人均待核实' }}</strong>
-                        <span v-if="shop.rating">★ 高德 {{ shop.rating.toFixed(1) }} 分</span>
-                      </div>
-                      <a :href="'https://uri.amap.com/marker?position=' + shop.location.longitude + ',' + shop.location.latitude + '&name=' + encodeURIComponent(shop.name)"
-                        target="_blank" rel="noopener noreferrer" :aria-label="'在高德地图查看' + shop.name">{{ shop.name }} ↗</a>
-                      <div class="cost-note">{{ shop.cuisine }} · <template v-if="shop.walk_round_trip_minutes != null">步行往返约 {{ shop.walk_round_trip_minutes }} 分钟</template><template v-else>距景点直线 {{ distance(shop.distance_m) }}</template></div>
-                      <div v-if="!shop.hours" class="cost-note">营业时间待确认</div>
-                      <div v-if="shop.address" class="cost-note">{{ shop.address }}</div>
-                    </article>
-                  </div>
-                  <div v-else-if="meal.area !== '自行安排'" class="cost-note">附近暂无合适的门店，可自行选择。</div>
-                </section>
-                <p v-if="day.meals.some(m => m.restaurants?.length)" class="cost-note">餐厅仅供参考，可自由选择。用餐已留时间，未计算到店绕行。</p>
-              </template>
             </a-collapse-panel>
           </a-collapse>
         </a-card>
@@ -480,13 +459,13 @@ import { DownOutlined } from '@ant-design/icons-vue'
 import AMapLoader from '@amap/amap-jsapi-loader'
 import html2canvas from 'html2canvas'
 import jsPDF from 'jspdf'
-import { getAttractionPhotos, reviewTrip, replanTrip } from '@/services/api'
+import { getAlternativePhoto, getAttractionPhotos, reviewTrip, replanTrip } from '@/services/api'
 import JourneyFields from './JourneyFields.vue'
 import PreferenceFields from './PreferenceFields.vue'
 import JourneyResult from './JourneyResult.vue'
 import { cleanJourney, validateStay, preferences, preparePreferences, checkPreferences, legPrice, routeCost } from '@/journey'
 import { currentTrip, saveTrip, openTrip } from '@/history'
-import type { Pace, DayPlan, HubPrompt, JourneyInput, PhotoCredit, TripPlan } from '@/types'
+import type { Attraction, Pace, DayPlan, HubPrompt, JourneyInput, PhotoCredit, TripPlan } from '@/types'
 
 const router = useRouter()
 const tripPlan = ref<TripPlan | null>(null)
@@ -535,6 +514,8 @@ const replacePlan = async (updated: TripPlan, restore = false) => {
   activeDays.value = [0]
   usedPhotos.clear()
   photoReloads.clear()
+  switchingPhotos.value.clear()
+  photoHistory.clear()
   attractionPhotos.value.clear()
   photoCredits.value.clear()
   void loadAttractionPhotos()
@@ -649,14 +630,8 @@ const timeBreakdown = (day: DayPlan) => {
   const visits = day.attractions.reduce((total, stop) => total + stop.visit_duration, 0)
   const travel = day.legs.reduce((total, leg) => total + leg.minutes, 0)
   const waiting = day.wait_minutes || 0
-  const meals = day.meal_minutes ?? (day.used_minutes - visits - travel - waiting)
-  return '游览 ' + duration(visits) + ' · 交通 ' + duration(travel) + ' · 用餐 ' + duration(meals)
+  return '游览 ' + duration(visits) + ' · 交通 ' + duration(travel)
     + (waiting ? ' · 等候及自由时间 ' + duration(waiting) : '')
-}
-const mealArea = (day: DayPlan, type: string) => {
-  const last = day.attractions.length - 1
-  const index = type === 'breakfast' ? 0 : type === 'dinner' ? last : Math.floor(last / 2)
-  return day.attractions[index]?.name || day.hotel?.name || day.legs[0]?.origin || "附近"
 }
 const distance = (meters: number) => meters < 1000 ? meters + ' 米' : (meters / 1000).toFixed(1) + ' 公里'
 
@@ -777,29 +752,53 @@ const moveAttraction = (dayIndex: number, attrIndex: number, direction: 'up' | '
   scheduleReview()
 }
 
-const getMealLabel = (type: string): string => {
-  const labels: Record<string, string> = {
-    breakfast: '早餐',
-    lunch: '午餐',
-    dinner: '晚餐',
-    snack: '小吃'
-  }
-  return labels[type] || type
-}
-
 // 按景点去重，避免不同景点共用一张照片。
 const usedPhotos = new Map<string, string>()
 const photoReloads = new Set<string>()
+const switchingPhotos = ref(new Map<string, symbol>())
+const photoHistory = new Map<string, string[]>()
 const photoKey = (url: string) => url.split('?')[0]
 
 function setPhotos(name: string, photos: string[], credit?: PhotoCredit | null) {
   const available = photos.filter(url => !usedPhotos.has(photoKey(url)) || usedPhotos.get(photoKey(url)) === name)
   if (available.length) {
-    usedPhotos.set(photoKey(available[0]), name)
+    const current = photoKey(available[0])
+    usedPhotos.set(current, name)
+    photoHistory.set(name, [...(photoHistory.get(name) ?? []).filter(url => url !== current), current].slice(-16))
     if (credit) photoCredits.value.set(name, credit)
     else photoCredits.value.delete(name)
   }
   attractionPhotos.value.set(name, available)
+}
+
+async function swapPhoto(item: Attraction) {
+  const plan = tripPlan.value
+  const name = item.name
+  if (!plan || switchingPhotos.value.has(name)) return
+  const task = Symbol()
+  switchingPhotos.value.set(name, task)
+  const active = () => tripPlan.value === plan && switchingPhotos.value.get(name) === task
+  try {
+    const seen = photoHistory.get(name) ?? []
+    const occupied = [...usedPhotos].filter(([, owner]) => owner !== name).map(([url]) => url)
+    const exclude = [...seen.slice().reverse(), ...occupied].slice(0, 24)
+    const { photos, credit } = await getAlternativePhoto(plan.city, item.official_name || name, exclude)
+    if (!active()) return
+    const next = photos.find(url => !seen.includes(photoKey(url)) && !usedPhotos.has(photoKey(url)))
+    if (!next || !credit) {
+      message.info('暂未找到这个景点的其他照片。')
+      return
+    }
+    const preview = new Image()
+    preview.referrerPolicy = 'no-referrer'
+    preview.src = next
+    await preview.decode()
+    if (active() && !usedPhotos.has(photoKey(next))) setPhotos(name, [next], credit)
+  } catch {
+    if (active()) message.info('这次未能换图，请稍后再试。')
+  } finally {
+    if (switchingPhotos.value.get(name) === task) switchingPhotos.value.delete(name)
+  }
 }
 
 async function reloadPhoto(name: string, exclude = '', retry = false) {
@@ -1306,14 +1305,6 @@ const addAttractionMarkers = (AMap: any) => {
 .walk { font-size: 13px; color: #526379; margin: 5px 0; }
 .leg > strong { white-space: nowrap; }
 .leg-totals, .limit-row { font-weight: 600; flex-wrap: wrap; color: #2459a6; }
-.meal-block { margin: 16px 0; break-inside: avoid; }
-.meal-heading, .shop-price { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; margin-bottom: 8px; }
-.meal-heading { color: #24496d; font-size: 15px; }
-.restaurant-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 10px; }
-.restaurant { padding: 12px; border: 1px solid #dce4ed; border-radius: 10px; background: white; overflow-wrap: anywhere; }
-.meal-area { margin: 0 0 10px; color: #526379; font-size: 14px; }
-.restaurant a { font-weight: 600; color: #215594; }
-.shop-price span { font-size: 13px; color: #8a5200; font-weight: 600; }
 .cost-note { font-size: 13px; color: #526379; margin-top: 5px; }
 .excess { color: #b42318; }
 
@@ -1377,6 +1368,9 @@ const addAttractionMarkers = (AMap: any) => {
 }
 
 /* 景点图片样式 */
+.photo-actions { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; margin: 8px 0; }
+.photo-actions .photo-credit { margin: 0; }
+
 .attraction-image-wrapper {
   position: relative;
   margin-bottom: 12px;

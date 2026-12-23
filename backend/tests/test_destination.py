@@ -492,7 +492,8 @@ class DestinationTests(unittest.TestCase):
         req.free_text_input = "中午十二点去甲博物馆，参观一小时"
         plan = self.generate(req, [[MUSEUM]], [MUSEUM])
         self.assertEqual(plan.days[0].attractions[0].visit_start, "12:00")
-        self.assertFalse(any(m.type == "lunch" for m in plan.days[0].meals))
+        meal = plan.days[0].meals[0]
+        self.assertEqual((meal.type, meal.start_time, meal.minutes), ("lunch", "11:45", 15))
         req = request("11:00", "17:00")
         req.free_text_input = "中午十一点半去甲博物馆，参观半小时"
         plan = self.generate(req, [[MUSEUM]], [MUSEUM])
@@ -612,11 +613,20 @@ class DestinationTests(unittest.TestCase):
 
     def test_meals_follow_clock_and_trip_bounds(self):
         late = self.generate(request("20:05", "22:50"), [[]])
-        meal = late.days[0].meals[0]
-        self.assertEqual(meal.type, "dinner")
-        self.assertEqual(meal.start_time, "20:05")
-        early = self.generate(request("08:50", "11:35"), [[PARK]], [PARK])
-        self.assertFalse(early.days[0].meals)
+        self.assertFalse(late.days[0].meals)
+        early = self.generate(request("08:50", "12:30"), [[PARK]], [PARK])
+        breakfast, lunch = early.days[0].meals
+        self.assertEqual((breakfast.type, breakfast.start_time), ("breakfast", "08:50"))
+        self.assertLessEqual(lunch.start_time, "11:30")
+        self.assertEqual(lunch.type, "lunch")
+        label = f"早餐 · 建议在{PARK}附近用餐"
+        self.assertTrue(
+            any(e["title"] == label and e["end"] == MON + "T09:30" for e in early.journey["events"])
+        )
+        short = self.generate(request("17:40", "18:20"), [[]])
+        self.assertEqual(
+            [(m.type, m.start_time, m.minutes) for m in short.days[0].meals], [("dinner", "17:40", 40)]
+        )
 
     def test_terminal_estimates_differ_by_station_and_flight_details(self):
         req = request()
@@ -870,6 +880,38 @@ class DestinationTests(unittest.TestCase):
 
 
 class AttractionPhotoTests(unittest.TestCase):
+    def test_photo_swap_uses_unsplash_and_excludes_previously_shown_images(self):
+        from app.api.routes.poi import get_alternative_photo
+
+        first = "https://images.unsplash.com/photo-existing"
+        second = "https://images.unsplash.com/photo-replacement"
+        rows = [
+            dict(
+                url=url + "?w=1080",
+                photographer="测试摄影师",
+                profile_url="https://unsplash.com/@test",
+                width=1800,
+                height=1200,
+                description="东方明珠",
+            )
+            for url in (first, second)
+        ]
+        with (
+            patch("app.services.attraction_photos.get_unsplash_service") as service,
+            patch(
+                "app.services.attraction_photos.rank_unsplash_photos",
+                side_effect=lambda city, name, candidates: tuple(url for url, _ in candidates),
+            ) as rank,
+            patch("app.services.attraction_photos._matching_places") as amap,
+        ):
+            service.return_value.search_photos.return_value = rows
+            result = get_alternative_photo("东方明珠广播电视塔", "上海市", [first + "?w=400"])
+        self.assertEqual(result["data"]["photo_urls"], (second + "?w=1080",))
+        self.assertEqual(result["data"]["credit"].photographer, "测试摄影师")
+        self.assertEqual(rank.call_args.args[0], "上海")
+        service.return_value.search_photos.assert_called_once()
+        amap.assert_not_called()
+
     def test_unsplash_search_expands_terms_and_visually_checks_later_results(self):
         from app.services.attraction_photos import _unsplash_selection
 

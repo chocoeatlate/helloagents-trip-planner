@@ -1,10 +1,10 @@
 """POI相关API路由"""
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
-from typing import List, Optional
+from typing import Annotated, List, Optional
 from ...services.amap_service import get_amap_service
-from ...services.attraction_photos import select_attraction_photos
+from ...services.attraction_photos import select_alternative_photo, select_attraction_photos
 
 router = APIRouter(prefix="/poi", tags=["地点"])
 
@@ -99,3 +99,15 @@ def get_attraction_photo(name: str, city: str = "", exclude: str = "", retry: bo
         },
     }
 
+
+@router.get("/photo/alternative", summary="从 Unsplash 获取另一张景点图片")
+def get_alternative_photo(
+    name: Annotated[str, Query(min_length=1, max_length=200)],
+    city: Annotated[str, Query(min_length=1, max_length=80)],
+    exclude: Annotated[list[str] | None, Query(max_length=24)] = None,
+):
+    selection = select_alternative_photo(city, name, [url[:2048] for url in (exclude or [])])
+    return {
+        "success": True,
+        "data": {"photo_urls": selection.urls, "credit": selection.credit},
+    }
