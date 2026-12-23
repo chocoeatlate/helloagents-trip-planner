@@ -295,6 +295,7 @@ class DayPlan(BaseModel):
 class WeatherInfo(BaseModel):
     """天气信息"""
     date: str = Field(..., description="日期 YYYY-MM-DD")
+    source: str = "高德"
     day_weather: str = Field(default="", description="白天天气")
     night_weather: str = Field(default="", description="夜间天气")
     day_temp: Optional[int] = Field(default=None, description="白天温度")

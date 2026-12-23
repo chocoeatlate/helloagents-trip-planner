@@ -10,6 +10,7 @@ import requests
 from hello_agents.tools import MCPTool
 
 from ..config import get_settings
+from .forecast import travel_forecast
 from ..models.schemas import Location, POIInfo, RouteInfo, TransitRide, WeatherInfo
 
 
@@ -71,6 +72,25 @@ def _amap_query(path: str, **params: str | int) -> dict:
         if attempt < 2:
             time.sleep(attempt + 1)
     raise MapUnavailable("高德查询受 QPS 限制")
+
+
+@lru_cache(maxsize=12)
+def static_map(longitude: float, latitude: float, zoom: int) -> tuple[str, bytes]:
+    """交互地图无法截图时使用同一坐标系的高德静态底图。"""
+    try:
+        response = requests.get(
+            "https://restapi.amap.com/v3/staticmap",
+            params={"key": get_settings().amap_api_key, "location": f"{longitude:.6f},{latitude:.6f}",
+                    "zoom": zoom, "size": "900*600", "scale": 1},
+            timeout=(3, 8), allow_redirects=False,
+        )
+        response.raise_for_status()
+        mime = response.headers.get("Content-Type", "").partition(";")[0].lower()
+        if mime in {"image/png", "image/jpeg"} and response.content:
+            return mime, response.content
+    except requests.RequestException:
+        pass
+    raise MapUnavailable("高德静态地图暂时不可用。")
 
 
 def search_amap_places(
@@ -225,32 +245,42 @@ class AmapService:
             ))
         return pois
 
-    def get_weather(self, city: str) -> list[WeatherInfo]:
+    def get_weather(self, city: str, first: str = "", last: str = "") -> list[WeatherInfo]:
         city = city.strip().removesuffix("市")
         code_given = len(city) == 6 and city.isascii() and city.isdecimal()
-        adcode = city if code_given else str(_district(city).get("adcode") or "")
-        if len(adcode) != 6 or not adcode.isascii() or not adcode.isdecimal():
-            return []
-        forecasts = _city_forecasts(adcode, int(time.monotonic() // 1800))
-        match = next(
-            (row for row in forecasts
-             if str(row.get("adcode")) == adcode or same_city({"cityname": row.get("city")}, city)),
-            None,
-        )
-        if match is None:
-            return []
-        return [
-            WeatherInfo(
-                date=forecast["date"],
-                day_weather=forecast["dayweather"],
-                night_weather=forecast["nightweather"],
-                day_temp=forecast["daytemp"],
-                night_temp=forecast["nighttemp"],
-                wind_direction=forecast.get("daywind") or "",
-                wind_power=forecast.get("daypower") or "",
-            )
-            for forecast in match.get("casts", [])
-        ]
+        district = {} if code_given else _district(city)
+        adcode = city if code_given else str(district.get("adcode") or "")
+        forecasts = []
+        if len(adcode) == 6 and adcode.isascii() and adcode.isdecimal():
+            try:
+                forecasts = _city_forecasts(adcode, int(time.monotonic() // 1800))
+            except MapUnavailable:
+                if not (first and last):
+                    raise
+        results = []
+        for row in forecasts:
+            if not isinstance(row, dict) or not (
+                str(row.get("adcode")) == adcode or same_city({"cityname": row.get("city")}, city)
+            ):
+                continue
+            for forecast in row.get("casts") or []:
+                if not isinstance(forecast, dict) or not forecast.get("dayweather"):
+                    continue
+                try:
+                    results.append(WeatherInfo(
+                        date=forecast["date"],
+                        day_weather=forecast["dayweather"],
+                        night_weather=forecast.get("nightweather") or "",
+                        day_temp=forecast.get("daytemp"),
+                        night_temp=forecast.get("nighttemp"),
+                        wind_direction=forecast.get("daywind") or "",
+                        wind_power=forecast.get("daypower") or "",
+                    ))
+                except (KeyError, TypeError, ValueError):
+                    continue
+        if first and last:
+            return travel_forecast(first, last, parse_amap_location(district.get("center")), results)
+        return results
 
     def plan_route(
         self,

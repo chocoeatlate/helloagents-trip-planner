@@ -128,3 +128,9 @@ function inputError(detail: any): string {
   if (first?.msg?.startsWith('Value error, ')) return first.msg.slice(13)
   return '请检查抵离时刻、人数和住宿信息，填写完整后再试。'
 }
+
+export async function exportAsset(path: '/api/poi/photo/export' | '/api/map/export', params: Record<string, string | number>): Promise<Blob> {
+  const { data } = await apiClient.get<Blob>(path, { params, responseType: 'blob', timeout: 15000 })
+  if (!data.type.startsWith('image/')) throw new Error('无法读取导出图片')
+  return data
+}

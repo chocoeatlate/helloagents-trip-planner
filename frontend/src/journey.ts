@@ -1,5 +1,10 @@
 import type { Attraction, JourneyInput, Preferences, TravelLeg } from '@/types'
 
+// 历史行程可能在本地时刻后带有时区，界面统一显示北京时间到分钟。
+export function formatTripTime(stamp: string) {
+  return stamp.slice(0, 16).replace('T', ' ')
+}
+
 export function newJourney(): JourneyInput {
   return {
     arrival_time: '',

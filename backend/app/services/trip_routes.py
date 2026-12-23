@@ -30,7 +30,7 @@ def _road(city: str, start: tuple, end: tuple, mode: str, time_bucket: int, date
         departure_date=date,
         departure_time=at,
     )
-    route.queried_at = datetime.now(timezone(timedelta(hours=8))).isoformat(timespec="minutes")
+    route.queried_at = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%dT%H:%M")
     return route
 
 

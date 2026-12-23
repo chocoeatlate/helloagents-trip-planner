@@ -1,6 +1,6 @@
 """地图服务API路由"""
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 from typing import Optional
 from ...models.schemas import (
     POISearchRequest,
@@ -9,7 +9,7 @@ from ...models.schemas import (
     RouteResponse,
     WeatherResponse
 )
-from ...services.amap_service import get_amap_service
+from ...services.amap_service import MapUnavailable, get_amap_service, static_map
 
 router = APIRouter(prefix="/map", tags=["地图服务"])
 
@@ -146,3 +146,15 @@ def health_check():
     except Exception:
         raise HTTPException(status_code=503, detail="地图服务暂时不可用，请稍后再试。") from None
 
+
+@router.get("/export", summary="获取行程导出所用的高德底图")
+def export_map(
+    longitude: float = Query(..., ge=-180, le=180),
+    latitude: float = Query(..., ge=-85, le=85),
+    zoom: int = Query(..., ge=1, le=17),
+):
+    try:
+        mime, content = static_map(longitude, latitude, zoom)
+    except MapUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+    return Response(content, media_type=mime, headers={"Cache-Control": "private, max-age=1800"})

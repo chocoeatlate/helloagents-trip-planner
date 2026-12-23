@@ -16,10 +16,16 @@ class UncertainPrice(ValueError):
 def published_price(city: str, name: str, day: str) -> tuple[int, str, str] | None:
     """按城市和全名匹配公开票价，避免给景区外的街巷、广场和附属设施套票价。"""
     city = city.removesuffix("市")
-    name = name.strip().removeprefix(city).removeprefix("市")
+    original = name.strip()
+    name = original.removeprefix(city).removeprefix("市")
     month = date.fromisoformat(day).month
     ordinary = "成人日间门票参考价"
     if city == "上海":
+        if original in {"上海市历史博物馆", "上海博物馆东馆", "上海博物馆(东馆)", "上海博物馆（东馆）"}:
+            return 0, "基本陈列免费，收费特展另计", "https://www.shanghai.gov.cn/hpfy/index.html"
+        if original == "上海体育博物馆":
+            return (0, "普通参观免费",
+                    "https://english.shanghai.gov.cn/en-MuseumsGalleries/20231229/dee5754d64444fe6be0ff96f45597a1e.html")
         if (name in {"博物馆(人民广场馆)", "博物馆（人民广场馆）", "博物馆人民广场馆"}
                 and "2026-07-09" <= day <= "2027-11-14"):
             return 148, "美洲古代文明大展成人全价票，需预约", "https://www.jfdaily.com/sgh/detail?id=1746784"

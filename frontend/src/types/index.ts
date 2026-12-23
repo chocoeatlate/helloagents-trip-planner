@@ -133,6 +133,7 @@ export interface DayPlan {
 }
 
 export interface WeatherInfo {
+  source?: string
   date: string
   day_weather: string
   night_weather: string

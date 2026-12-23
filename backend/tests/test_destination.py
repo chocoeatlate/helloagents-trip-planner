@@ -368,12 +368,34 @@ class DestinationTests(unittest.TestCase):
 
     def test_weather_moves_outdoor(self):
         self.weather.return_value = [
-            WeatherInfo(date=MON, day_weather="暴雨"),
+            WeatherInfo(date=MON, day_weather="暴雨", source="Open-Meteo"),
             WeatherInfo(date=TUE, day_weather="晴"),
         ]
         p = self.generate(request(overnight=True), [[PARK], [MUSEUM]], [PARK])
+        self.weather.assert_called_once_with("测试市", MON, TUE)
+        self.assertIn("Open-Meteo", p.days[0].weather_note)
+        self.assertIn("暴雨", p.overall_suggestions)
+        self.assertIn("测试酒店", p.overall_suggestions)
+        self.assertIn("人均", p.overall_suggestions)
         self.assertEqual(p.days[1].attractions[0].name, PARK)
         self.assertIn("暴雨", "".join(p.journey["explanations"]))
+
+    def test_verified_guide_and_reference_price_for_group(self):
+        from app.services.ticket_prices import published_price
+
+        req = request(people=2)
+        req.city = "上海"
+        self.hours["豫园"] = "09:00-17:00"
+        with patch.object(journey_planner, "published_price", new=published_price):
+            plan = self.generate(req, [["豫园"]], ["豫园"])
+        sight = plan.days[0].attractions[0]
+        self.assertIn("明代园林", sight.description)
+        self.assertIn("shanghai.gov.cn", sight.ticket_source)
+        ticket = next(r for r in plan.journey["costs"]["lines"] if r["category"] == "tickets")
+        self.assertEqual((ticket["each"], ticket["group"]), (30, 60))
+        self.assertEqual(published_price("上海", "上海博物馆（东馆）", MON)[0], 0)
+        self.assertIsNone(published_price("上海", "历史博物馆", MON))
+        self.assertIsNone(published_price("南京", "豫园", MON))
 
     def test_meal_windows_and_full_timeline_include_hotel_rest(self):
         req = request("07:40", "19:40", True, arrival_place="甲站", departure_place="乙站")
@@ -990,6 +1012,35 @@ class AttractionPhotoTests(unittest.TestCase):
 
 
 class WeatherTests(unittest.TestCase):
+    def test_fallback_only_fills_missing_dates_with_complete_local_forecast(self):
+        from datetime import datetime, timedelta, timezone
+        from app.services import forecast
+
+        forecast._hourly.cache_clear()
+        self.addCleanup(forecast._hourly.cache_clear)
+        today = datetime.now(timezone(timedelta(hours=8))).date()
+        dates = [(today + timedelta(days=i)).isoformat() for i in range(3)]
+        center = Location(longitude=121.47, latitude=31.23)
+        primary = [WeatherInfo(date=dates[0], day_weather="多云")]
+        # 第三天缺一个小时，不能用不完整的记录推断当天预报。
+        series = {
+            "time": [f"{d}T{h:02}:00" for d in dates for h in range(24)][:-1],
+            "weather_code": ([0] * 16 + [95] + [0] * 7) * 3,
+            "temperature_2m": ([15] * 18 + [8] * 6) * 3,
+        }
+        with patch.object(forecast.requests, "get") as get:
+            get.return_value.json.return_value = {"hourly": series}
+            self.assertEqual(forecast.travel_forecast(dates[0], dates[0], center, primary), primary)
+            get.assert_not_called()
+            result = forecast.travel_forecast(dates[0], dates[-1], center, primary)
+            self.assertEqual(result, forecast.travel_forecast(dates[0], dates[-1], center, primary))
+            get.assert_called_once()
+            self.assertEqual(get.call_args.kwargs["params"]["timezone"], "Asia/Shanghai")
+        self.assertEqual([(r.date, r.source, r.day_weather) for r in result], [
+            (dates[0], "高德", "多云"), (dates[1], "Open-Meteo", "雷雨"),
+        ])
+        self.assertEqual((result[1].day_temp, result[1].night_temp), (15, 8))
+
     def test_weather_queries_adcode_and_reuses_district_and_forecast(self):
         from app.services import amap_service as amap
 

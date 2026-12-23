@@ -57,8 +57,8 @@
       </p>
       <template v-if="data.hotel_arrival && data.hotel_departure">
         <p>
-          预计 {{ data.hotel_arrival.slice(11) }} 到店入住 · 离开日
-          {{ data.hotel_departure.slice(11) }} 退房出发
+          预计 {{ data.hotel_arrival.slice(11, 16) }} 到店入住 · 离开日
+          {{ data.hotel_departure.slice(11, 16) }} 退房出发
         </p>
         <small>按到店即入住、离店即退房安排，实际办理时间请向酒店确认。</small>
       </template>
@@ -79,7 +79,7 @@
       <li v-for="(e, i) in data.events" :key="i">
         <time
           >{{ fmt(e.start) }} –
-          {{ e.end.slice(0, 10) === e.start.slice(0, 10) ? e.end.slice(11) : fmt(e.end) }}</time
+          {{ e.end.slice(0, 10) === e.start.slice(0, 10) ? e.end.slice(11, 16) : fmt(e.end) }}</time
         >
         <div>
           <strong>{{ e.title }}</strong>
@@ -102,7 +102,7 @@
 </template>
 <script setup lang="ts">
 import { computed } from 'vue'
-import { legPrice } from '@/journey'
+import { legPrice, formatTripTime as fmt } from '@/journey'
 import type { TripPlan, Location } from '@/types'
 const props = defineProps<{ plan: TripPlan }>()
 const data = computed(() => props.plan.journey!)
@@ -120,7 +120,6 @@ const marker = (p: Location, name: string) =>
   p.latitude +
   '&name=' +
   encodeURIComponent(name)
-const fmt = (s: string) => s.replace('T', ' ')
 const amount = (n: number | null) => (n == null ? '待核价' : '¥' + n)
 </script>
 <style scoped>

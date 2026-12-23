@@ -22,15 +22,15 @@
         <a-dropdown v-if="!editMode">
           <template #overlay>
             <a-menu>
-              <a-menu-item key="image" @click="exportAsImage">
+              <a-menu-item key="image" @click="exportPlan('image')">
                 📷 导出为图片
               </a-menu-item>
-              <a-menu-item key="pdf" @click="exportAsPDF">
+              <a-menu-item key="pdf" @click="exportPlan('pdf')">
                 📄 导出为PDF
               </a-menu-item>
             </a-menu>
           </template>
-          <a-button type="default">
+          <a-button type="default" :loading="exporting">
             📥 导出行程 <DownOutlined />
           </a-button>
         </a-dropdown>
@@ -101,7 +101,7 @@
               <div class="overview-content">
                 <div v-if="tripPlan.journey" class="info-item">
                   <span class="info-label">目的地停留</span>
-                  <span class="info-value">{{ tripPlan.journey.arrival.replace('T', ' ') }} 至 {{ tripPlan.journey.departure.replace('T', ' ') }}</span>
+                  <span class="info-value">{{ formatTripTime(tripPlan.journey.arrival) }} 至 {{ formatTripTime(tripPlan.journey.departure) }}</span>
                   <span class="cost-note">可通过“重新规划”调整行程</span>
                 </div>
                 <div class="cost-note" v-if="tripPlan.original_request?.pace">行程节奏 · {{ tripPlan.original_request.pace === '充实' ? '特种兵' : tripPlan.original_request.pace }}</div>
@@ -118,7 +118,7 @@
                 </div>
                 <div class="info-item">
                   <span class="info-label">💡 建议:</span>
-                  <span class="info-value">{{ tripPlan.overall_suggestions }}</span>
+                  <span v-for="(tip, index) in (tripPlan.overall_suggestions || '').split('\n')" :key="index" class="info-value">{{ tip }}</span>
                 </div>
               </div>
             </a-card>
@@ -432,15 +432,18 @@
         </a-card>
 
         <a-card id="weather" title="🌤️ 天气信息" :bordered="false" class="weather-section">
-          <p class="cost-note">高德天气预报</p>
           <a-list :data-source="weatherByDay" :grid="{ gutter: 16, xs: 1, sm: 2, lg: 3 }">
             <template #renderItem="{ item }">
               <a-list-item>
                 <a-card size="small" class="weather-card">
                   <div class="weather-date">{{ item.date }}</div>
                   <template v-if="item.forecast">
+                    <div class="cost-note">
+                      <a v-if="item.forecast.source === 'Open-Meteo'" href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo · 分时预报汇总</a>
+                      <template v-else>高德天气预报</template>
+                    </div>
                     <div class="weather-info-row">
-                      <span class="weather-icon">☀️</span>
+                      <span class="weather-icon">{{ weatherIcon(item.forecast.day_weather) }}</span>
                       <div>
                         <div class="weather-label">白天</div>
                         <div class="weather-value">
@@ -450,11 +453,11 @@
                       </div>
                     </div>
                     <div class="weather-info-row">
-                      <span class="weather-icon">🌙</span>
+                      <span class="weather-icon">{{ weatherIcon(item.forecast.night_weather, true) }}</span>
                       <div>
-                        <div class="weather-label">夜间</div>
+                        <div class="weather-label">{{ item.forecast.source === 'Open-Meteo' ? '傍晚至夜间' : '夜间' }}</div>
                         <div class="weather-value">
-                          {{ item.forecast.night_weather }}
+                          {{ item.forecast.night_weather || '暂无预报' }}
                           {{ item.forecast.night_temp == null ? '' : item.forecast.night_temp + '°C' }}
                         </div>
                       </div>
@@ -497,23 +500,34 @@ import { useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { DownOutlined } from '@ant-design/icons-vue'
 import AMapLoader from '@amap/amap-jsapi-loader'
-import html2canvas from 'html2canvas'
-import jsPDF from 'jspdf'
+import { dailyPaths, routeColors } from '@/exportMap'
+import { downloadTrip } from '@/exportTrip'
 import { getAlternativePhoto, getAttractionPhotos, reviewTrip, replanTrip } from '@/services/api'
 import JourneyFields from './JourneyFields.vue'
 import PreferenceFields from './PreferenceFields.vue'
 import JourneyResult from './JourneyResult.vue'
-import { cleanJourney, validateStay, preferences, preparePreferences, checkPreferences, legPrice, routeCost, hasCurrentPhoto } from '@/journey'
+import { cleanJourney, validateStay, preferences, preparePreferences, checkPreferences, legPrice, routeCost, hasCurrentPhoto, formatTripTime } from '@/journey'
 import { currentTrip, saveTrip, openTrip } from '@/history'
 import type { Attraction, Pace, DayPlan, HubPrompt, JourneyInput, PhotoCredit, TripPlan } from '@/types'
 
 const router = useRouter()
 const tripPlan = ref<TripPlan | null>(null)
+function weatherIcon(text: string, night = false) {
+  if (!text) return ''
+  if (/雷/.test(text)) return '⛈️'
+  if (/雪/.test(text)) return '🌨️'
+  if (/雨/.test(text)) return '🌧️'
+  if (/雾|霾/.test(text)) return '🌫️'
+  if (/阴|云/.test(text)) return '☁️'
+  return night ? '🌙' : '☀️'
+}
 const weatherByDay = computed(() => {
   const forecasts = new Map(tripPlan.value?.weather_info?.map(item => [item.date, item]))
   return (tripPlan.value?.days ?? []).map(({ date }) => ({ date, forecast: forecasts.get(date) }))
 })
 const editMode = ref(false)
+const exporting = ref(false)
+let photosReady: Promise<void> | undefined
 const previousPlan = ref<TripPlan | null>(null)
 const changes = ref('')
 const newBudget = ref<number | null>(null)
@@ -562,7 +576,7 @@ const replacePlan = async (updated: TripPlan, restore = false) => {
   photoHistory.clear()
   attractionPhotos.value.clear()
   photoCredits.value.clear()
-  void loadAttractionPhotos()
+  photosReady = loadAttractionPhotos()
   await nextTick()
   initMap()
 }
@@ -621,7 +635,7 @@ onMounted(async () => {
     }
     tripPlan.value = saved
     // 加载景点图片
-    void loadAttractionPhotos()
+    photosReady = loadAttractionPhotos()
     // 等待DOM渲染完成后初始化地图
     await nextTick()
     initMap()
@@ -888,300 +902,27 @@ function handleImageError(name: string, event: Event) {
   }
 }
 
-const mapImage = (canvas: HTMLCanvasElement) => {
-  try {
-    return canvas.toDataURL('image/png')
-  } catch {
-    message.warning('浏览器限制地图截图，将导出其余内容。')
-    return ''
+async function exportPlan(format: 'pdf' | 'image') {
+  const plan = tripPlan.value
+  if (!plan || exporting.value) return
+  if (switchingPhotos.value.size) {
+    message.info('正在换图，请等照片更新后再导出。')
+    return
   }
-}
-
-// 导出为图片
-const exportAsImage = async () => {
+  exporting.value = true
+  const label = format === 'pdf' ? 'PDF' : '图片'
+  message.loading({ content: '正在生成' + label + '…', key: 'export', duration: 0 })
   try {
-    message.loading({ content: '正在生成图片...', key: 'export', duration: 0 })
-
-    const element = document.querySelector('.main-content') as HTMLElement
-    if (!element) {
-      throw new Error('未找到内容元素')
-    }
-
-    // 创建一个独立的容器
-    const exportContainer = document.createElement('div')
-    exportContainer.style.width = element.offsetWidth + 'px'
-    exportContainer.style.backgroundColor = '#f5f7fa'
-    exportContainer.style.padding = '20px'
-
-    // 复制所有内容
-    exportContainer.innerHTML = element.innerHTML
-    exportContainer.querySelectorAll<HTMLElement>('.ant-collapse-content').forEach(panel => {
-      panel.classList.remove('ant-collapse-content-hidden')
-      panel.style.display = 'block'
-    })
-
-    // 处理地图截图
-    const mapContainer = document.getElementById('amap-container')
-    if (mapContainer && map) {
-      const mapCanvas = mapContainer.querySelector('canvas')
-      if (mapCanvas) {
-        const mapSnapshot = mapImage(mapCanvas)
-        const exportMapContainer = exportContainer.querySelector('#amap-container')
-        if (exportMapContainer && mapSnapshot) {
-          exportMapContainer.innerHTML = `<img src="${mapSnapshot}" style="width:100%;height:100%;object-fit:cover;" />`
-        }
-      }
-    }
-
-    // 移除所有ant-card类,替换为纯div
-    const cards = exportContainer.querySelectorAll('.ant-card')
-    cards.forEach((card) => {
-      const cardEl = card as HTMLElement
-      try {
-        cardEl.className = '' // 移除所有类
-        cardEl.style.setProperty('background-color', '#ffffff')
-        cardEl.style.setProperty('border-radius', '12px')
-        cardEl.style.setProperty('box-shadow', '0 4px 12px rgba(0, 0, 0, 0.1)')
-        cardEl.style.setProperty('margin-bottom', '20px')
-        cardEl.style.setProperty('overflow', 'hidden')
-      } catch (err) {
-        console.error('设置卡片样式失败:', err)
-      }
-    })
-
-    // 处理卡片头部
-    const cardHeads = exportContainer.querySelectorAll('.ant-card-head')
-    cardHeads.forEach((head) => {
-      const headEl = head as HTMLElement
-      try {
-        headEl.style.setProperty('background-color', '#667eea')
-        headEl.style.setProperty('color', '#ffffff')
-        headEl.style.setProperty('padding', '16px 24px')
-        headEl.style.setProperty('font-size', '18px')
-        headEl.style.setProperty('font-weight', '600')
-      } catch (err) {
-        console.error('设置卡片头部样式失败:', err)
-      }
-    })
-
-    // 处理卡片内容
-    const cardBodies = exportContainer.querySelectorAll('.ant-card-body')
-    cardBodies.forEach((body) => {
-      const bodyEl = body as HTMLElement
-      bodyEl.style.setProperty('background-color', '#ffffff')
-      bodyEl.style.setProperty('padding', '24px')
-    })
-
-    // 处理酒店卡片头部
-    const hotelCards = exportContainer.querySelectorAll('.hotel-card')
-    hotelCards.forEach((card) => {
-      const head = card.querySelector('.ant-card-head') as HTMLElement
-      if (head) {
-        head.style.setProperty('background-color', '#1976d2')
-      }
-      (card as HTMLElement).style.setProperty('background-color', '#e3f2fd')
-    })
-
-    // 处理天气卡片
-    const weatherCards = exportContainer.querySelectorAll('.weather-card')
-    weatherCards.forEach((card) => {
-      (card as HTMLElement).style.setProperty('background-color', '#e0f7fa')
-    })
-
-    // 处理预算总计
-    const budgetTotal = exportContainer.querySelector('.budget-total')
-    if (budgetTotal) {
-      const el = budgetTotal as HTMLElement
-      el.style.setProperty('background-color', '#667eea')
-      el.style.setProperty('color', '#ffffff')
-      el.style.setProperty('padding', '20px')
-      el.style.setProperty('border-radius', '12px')
-      el.style.setProperty('margin-bottom', '20px')
-    }
-
-    // 处理预算项
-    const budgetItems = exportContainer.querySelectorAll('.budget-item')
-    budgetItems.forEach((item) => {
-      const el = item as HTMLElement
-      el.style.setProperty('background-color', '#f5f7fa')
-      el.style.setProperty('padding', '16px')
-      el.style.setProperty('border-radius', '8px')
-      el.style.setProperty('margin-bottom', '12px')
-    })
-
-    // 添加到body(隐藏)
-    exportContainer.style.position = 'absolute'
-    exportContainer.style.left = '-9999px'
-    document.body.appendChild(exportContainer)
-
-    const canvas = await html2canvas(exportContainer, {
-      backgroundColor: '#f5f7fa',
-      scale: Math.min(2, 30000 / Math.max(1, exportContainer.scrollHeight)),
-      logging: false,
-      useCORS: true,
-      allowTaint: false,
-      imageTimeout: 8000
-    }).finally(() => exportContainer.remove())
-
-    // 转换为图片并下载
-    const link = document.createElement('a')
-    link.download = `旅行计划_${tripPlan.value?.city}_${new Date().getTime()}.png`
-    link.href = canvas.toDataURL('image/png')
-    link.click()
-
-    message.success({ content: '图片导出成功!', key: 'export' })
+    await photosReady
+    await nextTick()
+    if (tripPlan.value !== plan || editMode.value) throw new Error('行程已变更，请重新导出。')
+    const warnings = await downloadTrip(plan, map, format)
+    if (warnings.length) message.warning({ content: warnings.join('。'), key: 'export', duration: 6 })
+    else message.success({ content: label + '导出成功', key: 'export' })
   } catch (error: any) {
-    console.error('导出图片失败:', error)
-    message.error({ content: `导出图片失败: ${error.message}`, key: 'export' })
-  }
-}
-
-// 导出为PDF
-const exportAsPDF = async () => {
-  try {
-    message.loading({ content: '正在生成PDF...', key: 'export', duration: 0 })
-
-    const element = document.querySelector('.main-content') as HTMLElement
-    if (!element) {
-      throw new Error('未找到内容元素')
-    }
-
-    // 创建一个独立的容器
-    const exportContainer = document.createElement('div')
-    exportContainer.style.width = element.offsetWidth + 'px'
-    exportContainer.style.backgroundColor = '#f5f7fa'
-    exportContainer.style.padding = '20px'
-
-    // 复制所有内容
-    exportContainer.innerHTML = element.innerHTML
-    exportContainer.querySelectorAll<HTMLElement>('.ant-collapse-content').forEach(panel => {
-      panel.classList.remove('ant-collapse-content-hidden')
-      panel.style.display = 'block'
-    })
-
-    // 处理地图截图
-    const mapContainer = document.getElementById('amap-container')
-    if (mapContainer && map) {
-      const mapCanvas = mapContainer.querySelector('canvas')
-      if (mapCanvas) {
-        const mapSnapshot = mapImage(mapCanvas)
-        const exportMapContainer = exportContainer.querySelector('#amap-container')
-        if (exportMapContainer && mapSnapshot) {
-          exportMapContainer.innerHTML = `<img src="${mapSnapshot}" style="width:100%;height:100%;object-fit:cover;" />`
-        }
-      }
-    }
-
-    // 移除所有ant-card类,替换为纯div
-    const cards = exportContainer.querySelectorAll('.ant-card')
-    cards.forEach((card) => {
-      const cardEl = card as HTMLElement
-      try {
-        cardEl.className = ''
-        cardEl.style.setProperty('background-color', '#ffffff')
-        cardEl.style.setProperty('border-radius', '12px')
-        cardEl.style.setProperty('box-shadow', '0 4px 12px rgba(0, 0, 0, 0.1)')
-        cardEl.style.setProperty('margin-bottom', '20px')
-        cardEl.style.setProperty('overflow', 'hidden')
-      } catch (err) {
-        console.error('设置卡片样式失败:', err)
-      }
-    })
-
-    // 处理卡片头部
-    const cardHeads = exportContainer.querySelectorAll('.ant-card-head')
-    cardHeads.forEach((head) => {
-      const headEl = head as HTMLElement
-      try {
-        headEl.style.setProperty('background-color', '#667eea')
-        headEl.style.setProperty('color', '#ffffff')
-        headEl.style.setProperty('padding', '16px 24px')
-        headEl.style.setProperty('font-size', '18px')
-        headEl.style.setProperty('font-weight', '600')
-      } catch (err) {
-        console.error('设置卡片头部样式失败:', err)
-      }
-    })
-
-    // 处理卡片内容
-    const cardBodies = exportContainer.querySelectorAll('.ant-card-body')
-    cardBodies.forEach((body) => {
-      const bodyEl = body as HTMLElement
-      bodyEl.style.setProperty('background-color', '#ffffff')
-      bodyEl.style.setProperty('padding', '24px')
-    })
-
-    // 处理酒店卡片头部
-    const hotelCards = exportContainer.querySelectorAll('.hotel-card')
-    hotelCards.forEach((card) => {
-      const head = card.querySelector('.ant-card-head') as HTMLElement
-      if (head) {
-        head.style.setProperty('background-color', '#1976d2')
-      }
-      (card as HTMLElement).style.setProperty('background-color', '#e3f2fd')
-    })
-
-    // 处理天气卡片
-    const weatherCards = exportContainer.querySelectorAll('.weather-card')
-    weatherCards.forEach((card) => {
-      (card as HTMLElement).style.setProperty('background-color', '#e0f7fa')
-    })
-
-    // 处理预算总计
-    const budgetTotal = exportContainer.querySelector('.budget-total')
-    if (budgetTotal) {
-      const el = budgetTotal as HTMLElement
-      el.style.setProperty('background-color', '#667eea')
-      el.style.setProperty('color', '#ffffff')
-      el.style.setProperty('padding', '20px')
-      el.style.setProperty('border-radius', '12px')
-      el.style.setProperty('margin-bottom', '20px')
-    }
-
-    // 处理预算项
-    const budgetItems = exportContainer.querySelectorAll('.budget-item')
-    budgetItems.forEach((item) => {
-      const el = item as HTMLElement
-      el.style.setProperty('background-color', '#f5f7fa')
-      el.style.setProperty('padding', '16px')
-      el.style.setProperty('border-radius', '8px')
-      el.style.setProperty('margin-bottom', '12px')
-    })
-
-    // 添加到body(隐藏)
-    exportContainer.style.position = 'absolute'
-    exportContainer.style.left = '-9999px'
-    document.body.appendChild(exportContainer)
-
-    const canvas = await html2canvas(exportContainer, {
-      backgroundColor: '#f5f7fa',
-      scale: Math.min(2, 30000 / Math.max(1, exportContainer.scrollHeight)),
-      logging: false,
-      useCORS: true,
-      allowTaint: false,
-      imageTimeout: 8000
-    }).finally(() => exportContainer.remove())
-
-    // 逐页编码，避免每一页重复嵌入整幅长图。
-    const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true })
-    const page = document.createElement('canvas')
-    page.width = canvas.width
-    const height = Math.floor(canvas.width * 281 / 194)
-    for (let top = 0; top < canvas.height; top += height) {
-      if (top) pdf.addPage()
-      page.height = Math.min(height, canvas.height - top)
-      const ctx = page.getContext('2d')
-      if (!ctx) throw new Error('无法生成导出页面')
-      ctx.drawImage(canvas, 0, top, canvas.width, page.height, 0, 0, page.width, page.height)
-      pdf.addImage(page.toDataURL('image/jpeg', 0.9), 'JPEG', 8, 8, 194, page.height * 194 / page.width)
-    }
-
-    pdf.save(`旅行计划_${tripPlan.value?.city}_${new Date().getTime()}.pdf`)
-
-    message.success({ content: 'PDF导出成功!', key: 'export' })
-  } catch (error: any) {
-    console.error('导出PDF失败:', error)
-    message.error({ content: `导出PDF失败: ${error.message}`, key: 'export' })
+    message.error({ content: '导出失败，请重试。' + (error.message || ''), key: 'export' })
+  } finally {
+    exporting.value = false
   }
 }
 
@@ -1208,7 +949,8 @@ const initMap = async () => {
     map = new AMap.Map('amap-container', {
       zoom: 12,
       center: [116.397128, 39.916527], // 默认中心点(北京)
-      viewMode: '3D'
+      viewMode: '3D',
+      WebGLParams: { preserveDrawingBuffer: true }
     })
 
     // 添加景点标记
@@ -1301,24 +1043,13 @@ const addAttractionMarkers = (AMap: any) => {
     map.setFitView(markers)
   }
 
-  // 绘制路线
-  // 用与路段相同的端点按日画顺序示意线，里程由后端高德路线返回。
-  const days = tripPlan.value.days
-  days.forEach((day, i) => {
-    const origin = tripPlan.value?.hotel_nights ? day.hotel : days[i - 1]?.hotel
-    const points = [...hubs, day.hotel, ...day.attractions, ...days.map(d => d.hotel)]
-    const legs = stay
-      ? stay.events.flatMap(e => e.start.startsWith(day.date) && e.leg ? [e.leg] : [])
-      : day.legs
-    const stops = stay
-      ? [...legs.map(leg => leg.origin), legs[legs.length - 1]?.destination].map(name => points.find(p => p?.name === name))
-      : [origin, ...day.attractions, day.hotel]
-    const path = stops.flatMap(stop => stop?.location
-      ? [[stop.location.longitude, stop.location.latitude]] : [])
+  // 交互地图和导出按相同的路段端点连线。
+  dailyPaths(tripPlan.value).forEach((locations, i) => {
+    const path = locations.map(point => [point.longitude, point.latitude])
     if (path.length < 2) return
     const polyline = new AMap.Polyline({
       path: path,
-      strokeColor: ['#1677ff', '#7a45be', '#00866a', '#d46417'][i % 4],
+      strokeColor: routeColors[i % routeColors.length],
       strokeWeight: 4,
       strokeOpacity: 0.8,
       strokeStyle: 'solid',

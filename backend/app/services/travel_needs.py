@@ -300,7 +300,7 @@ class RevisionNeeded(ValueError):
 
 def audit(agent, request, plan, previous):
     facts = {"输入": request.model_dump(mode="json"), "提取条件": plan.constraints.model_dump(),
-             "当前方案": summary(plan), "高德预报": [w.model_dump() for w in plan.weather_info],
+             "当前方案": summary(plan), "按日期匹配的天气预报": [w.model_dump() for w in plan.weather_info],
              "人均费用": plan.budget.model_dump(), "上版": summary(previous) if previous else None}
     if plan.journey:
         facts["目的地时间线"] = plan.journey

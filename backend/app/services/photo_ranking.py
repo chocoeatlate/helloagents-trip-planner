@@ -63,9 +63,8 @@ def is_amap_image(url: str) -> bool:
         return False
 
 
-def _image_input(candidate):
-    """学校视觉接口无法直接读取部分图片地址，提交同一张 API 照片的数据。"""
-    url, title = candidate
+def image_bytes(url: str, *, preview=False) -> tuple[str, bytes] | None:
+    """仅接受图库和高德图片域名，限制响应格式、大小和重定向。"""
     try:
         parts = urlsplit(url)
         if (
@@ -76,7 +75,7 @@ def _image_input(candidate):
             or parts.port not in (None, 443)
         ):
             return None
-        if parts.hostname == "images.unsplash.com":
+        if preview and parts.hostname == "images.unsplash.com":
             # 保留 Unsplash 的识别参数，缩小传给核验模型的图。前端继续展示原 API 返回的清晰图。
             params = dict(parse_qsl(parts.query))
             params.update(w="800", q="80")
@@ -87,15 +86,26 @@ def _image_input(candidate):
             mime = response.headers.get("Content-Type", "").partition(";")[0].lower()
             if response.status_code != 200 or mime not in ("image/jpeg", "image/png", "image/webp"):
                 return None
+            limit = 2_000_000 if preview else 8_000_000
             data = bytearray()
             for chunk in response.iter_content(65536):
                 data.extend(chunk)
-                if len(data) > 2_000_000:
+                if len(data) > limit:
                     return None
             if data:
-                return url, title, f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
+                return mime, bytes(data)
     except (ValueError, requests.RequestException):
         return None
+    return None
+
+
+def _image_input(candidate):
+    """学校视觉接口无法直接读取部分图片地址，提交同一张 API 照片的数据。"""
+    url, title = candidate
+    image = image_bytes(url, preview=True)
+    if image:
+        mime, data = image
+        return url, title, f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
 
 
 @lru_cache(maxsize=512)

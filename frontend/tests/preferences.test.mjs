@@ -8,7 +8,13 @@ import {
   routeCost,
   cleanJourney,
   hasCurrentPhoto,
+  formatTripTime,
 } from '../src/journey.ts'
+
+test('shows Beijing wall time to minutes in new and previously saved journeys', () => {
+  assert.equal(formatTripTime('2027-01-11T18:20:00+0800'), '2027-01-11 18:20')
+  assert.equal(formatTripTime('2027-01-11T18:20'), '2027-01-11 18:20')
+})
 
 test('preserves custom preferences, clears hidden fields, and leaves original untouched', () => {
   const previous = preferences()

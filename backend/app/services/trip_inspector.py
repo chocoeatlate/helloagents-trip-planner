@@ -10,6 +10,7 @@ from ..models.schemas import Budget, DayPlan, Hotel, TripPlan, TripRequest
 from .amap_service import MapUnavailable, get_amap_service, parse_amap_location, weekly_hours
 from .attraction_photos import attraction_photo_revision, find_attraction_place, select_attraction_photos
 from .trip_routes import meters, travel_leg
+from .travel_guide import describe_place
 from .ticket_prices import UncertainPrice, check_ticket_prices
 from .hotel_selection import proximity, recommend_hotels
 from .dining import attach_dining
@@ -66,8 +67,7 @@ def verified_place(city: str, name: str, include_photos: bool) -> dict:
                    exposure=exposure(official, kind), rating=float(rating) if re.fullmatch(r"[1-5](?:\.\d+)?", str(rating)) else None)
     if not re.search("商圈[)）]?$", name.strip()):
         details["category"] = kind.split("|")[0].split(";")[-1] or "景点"
-    if include_photos:
-        details["description"] = f"高德收录名称为{official}。类别为{details['category']}。"
+    details["description"] = describe_place(city, poi, details["category"])
     address = poi.get("address")
     if isinstance(address, str) and address.strip():
         parts = [part for part in (poi.get("cityname"), poi.get("adname")) if isinstance(part, str)]
@@ -276,8 +276,8 @@ class TripInspector:
         for day in plan.days:
             for i, item in enumerate(day.attractions):
                 details = self.places[item.name].copy()
-                if not editing and not photos:
-                    details["description"] = f"高德收录名称为{details['official_name']}。类别为{details['category']}。"
+                if editing and item.description:
+                    details.pop("description", None)
                 if not editing and plan.original_request:
                     req = plan.original_request
                     kind = details.get("poi_type", "")

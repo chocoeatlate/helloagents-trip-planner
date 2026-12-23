@@ -59,7 +59,7 @@ def alternatives(req, rules, catalog, windows, forecasts, blocked):
             continue
         try:
             place = verified_place(req.city, label, False)
-            item = Attraction(name=label, visit_duration=60, ticket_price=0, description="", **place)
+            item = Attraction(name=label, visit_duration=60, ticket_price=0, **place)
             item.visit_duration, item.duration_basis, item.duration_source = estimate_visit(req, item)
             if item.poi_id in seen or any(
                 name_key(k) in name_key(item.official_name + item.poi_type) for k in rules.excluded

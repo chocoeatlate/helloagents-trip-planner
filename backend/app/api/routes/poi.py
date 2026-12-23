@@ -1,9 +1,10 @@
 """POI相关API路由"""
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from typing import Annotated, List, Optional
 from ...services.amap_service import get_amap_service
+from ...services.photo_ranking import image_bytes
 from ...services.attraction_photos import select_alternative_photo, select_attraction_photos
 
 router = APIRouter(prefix="/poi", tags=["地点"])
@@ -111,3 +112,14 @@ def get_alternative_photo(
         "success": True,
         "data": {"photo_urls": selection.urls, "credit": selection.credit},
     }
+
+@router.get("/photo/export", summary="读取导出所用的景点原图")
+def export_photo(url: Annotated[str, Query(min_length=1, max_length=4096)]):
+    result = image_bytes(url)
+    if not result:
+        raise HTTPException(status_code=404, detail="暂时无法读取该景点照片。")
+    mime, content = result
+    return Response(content, media_type=mime, headers={
+        "Cache-Control": "private, max-age=1800",
+        "X-Content-Type-Options": "nosniff",
+    })

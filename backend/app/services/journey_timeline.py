@@ -579,7 +579,7 @@ def schedule_local(req, plan, windows, inspector, editing):
             )
             == 2
         )
-        day.weather_note = "高德日间预报 · " + weather.day_weather if weather else "暂无对应日期预报"
+        day.weather_note = f"{weather.source} 日间预报 · {weather.day_weather}" if weather else "暂无对应日期预报"
         required = [
             a
             for a in day.attractions

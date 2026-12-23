@@ -30,7 +30,8 @@ from .schedule_rules import (
 )
 from .ticket_prices import published_price
 from .timetable import published_hours
-from .travel_needs import RevisionNeeded, audit, check_intent, priorities, summary
+from .travel_guide import trip_advice
+from .travel_needs import RevisionNeeded, audit, check_intent, summary
 from .trip_inspector import (
     ReviewError,
     TripInspector,
@@ -553,6 +554,7 @@ def prompt(req, transport, windows, catalog, forecast, rules, feedback, previous
     )
     return """仅安排用户在目的地停留期间的活动。只返回约定的JSON。每天均写date、attractions、meals数组，包含抵离日。
 先依据高德核实的枢纽、开放时段和偏好对景点按天分组，相近景点尽量同日。首日和末日考虑靠近枢纽的区域，抵离时刻必须留足进出站和路程时间。同日游从抵达点直接去景点或用餐，不安排酒店。过夜行程先按偏好与时间对景点分组，再推荐酒店。抵达后先到酒店，末日须预留从最后一站回酒店再前往枢纽的两段交通。入住退房均按即时办理。保留实际路线用时以及出站、进站至上车或登机的估时。末日景点和回酒店须在离店接驳前完成。禁止生成交通事实、酒店、票务来源和预约。抵离日可无景点，允许景点为否时attractions填[]。
+按日期使用所给的日间和夜间预报。遇雷雨、大雨或高温优先安排室内场馆，将可调整的户外景点移到天气合适的日期。没有当天预报时不推测天气。
 餐次由系统另行排程，meals填[]。景点时长为建议分钟，不猜测票价，ticket_price填null，由系统匹配有来源的参考价。
 结合自定义同行和旅行偏好、需求提取中的 profile 筛选景点，尽量兼顾饮食、休息、交通条件。按每个日期的建议数量和实际时间选择景点。三个节奏只改变景点数量，使用同样的游览、交通、用餐和休息规则。给足交通、用餐和游览时间。剩余时段由程序明确排休息或自由活动。
 用户明确要求的日期、时段、时长、必去及排除条件优先，不能为通过复核而删改。抵离日尽量选酒店或实际枢纽附近地点。
@@ -634,7 +636,7 @@ def plan_journey(owner, req, previous, progress, retry, edited=None):
         try:
             forecast = [
                 f
-                for f in get_amap_service().get_weather(req.city)
+                for f in get_amap_service().get_weather(req.city, req.start_date, req.end_date)
                 if req.start_date <= f.date <= req.end_date
             ]
         except (ValueError, KeyError, TypeError, TimeoutError, ConnectionError):
@@ -703,15 +705,6 @@ def plan_journey(owner, req, previous, progress, retry, edited=None):
             plan.constraints = rules.model_copy(deep=True)
             plan.adjustments = []
             plan.weather_info = forecast
-            plan.overall_suggestions = "。".join(
-                filter(
-                    None,
-                    [
-                        priorities(req),
-                        "开放时间及预约以场馆公告为准",
-                    ],
-                )
-            )
             check_dates(plan)
             for i, (day, w) in enumerate(zip(plan.days, preview)):
                 day.day_index = i
@@ -831,6 +824,7 @@ def plan_journey(owner, req, previous, progress, retry, edited=None):
                         else ""
                     )
                 finish(req, plan, windows, choice, transport, local)
+                plan.overall_suggestions = trip_advice(req, plan)
                 ask(lambda: audit(owner.reviewer_agent, req, plan, previous))
                 if not edited:
                     # 只给通过复核的景点搜图，草稿重试和手动改时不消耗配图额度。

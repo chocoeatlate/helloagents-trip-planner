@@ -5,7 +5,7 @@
     <div v-for="row in trips" :key="row.id" class="saved">
       <div>
         <strong>{{ row.plan.city }}</strong>　{{ row.plan.start_date }} 至 {{ row.plan.end_date }}
-        <small>保存于 {{ new Date(row.savedAt).toLocaleString('zh-CN', { hour12: false }) }}</small>
+        <small>保存于 {{ new Date(row.savedAt).toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' }) }}</small>
       </div>
       <a-space>
         <a-button :disabled="disabled" @click="show(row)">打开</a-button>

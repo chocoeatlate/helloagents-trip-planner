@@ -89,7 +89,7 @@ def exposure(name, kind):
 def weather_level(w):
     if not w:
         return 0
-    if re.search("雷|暴|大雨|冰雹|大雪|冻雨|台风|沙尘", w.day_weather) or (w.day_temp is not None and w.day_temp >= 38):
+    if re.search("雷|暴|大雨|强阵雨|冰雹|大雪|冻雨|台风|沙尘", w.day_weather) or (w.day_temp is not None and w.day_temp >= 38):
         return 2
     if re.search("雨|雪|霾|雾", w.day_weather) or (w.day_temp is not None and w.day_temp >= 35):
         return 1
