@@ -1,7 +1,7 @@
 """LLM服务模块"""
 
 from hello_agents import HelloAgentsLLM
-from ..config import llm_model_id
+from ..config import llm_options
 
 # 全局LLM实例
 _llm_instance = None
@@ -17,7 +17,7 @@ def get_llm() -> HelloAgentsLLM:
     global _llm_instance
     
     if _llm_instance is None:
-        _llm_instance = HelloAgentsLLM(model=llm_model_id())
+        _llm_instance = HelloAgentsLLM(**llm_options())
 
     return _llm_instance
 

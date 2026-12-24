@@ -5,14 +5,14 @@ import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
-from os import getenv
 from threading import BoundedSemaphore
 from unicodedata import normalize
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import requests
+from hello_agents.core.exceptions import HelloAgentsException
 
-from ..config import ECNU_API, ECNU_MODEL, get_settings
+from .llm_service import get_llm
 
 _requests = BoundedSemaphore(3)
 
@@ -100,7 +100,7 @@ def image_bytes(url: str, *, preview=False) -> tuple[str, bytes] | None:
 
 
 def _image_input(candidate):
-    """学校视觉接口无法直接读取部分图片地址，提交同一张 API 照片的数据。"""
+    """视觉接口无法读取外链时，提交同一张 API 照片的数据。"""
     url, title = candidate
     image = image_bytes(url, preview=True)
     if image:
@@ -112,11 +112,10 @@ def _image_input(candidate):
 def _rank(
     city: str, name: str, candidates: tuple[tuple[str, str], ...], source: str = "amap"
 ) -> tuple[tuple[str, ...], str]:
-    settings = get_settings()
-    base_url = (getenv("LLM_BASE_URL") or settings.openai_base_url).rstrip("/")
-    key = getenv("LLM_API_KEY") or settings.openai_api_key
-    if base_url != ECNU_API or not key:
-        raise PhotoRankingUnavailable
+    try:
+        llm = get_llm()
+    except (ValueError, HelloAgentsException):
+        raise PhotoRankingUnavailable from None
 
     if source in ("unsplash", "amap_bytes", "entrance"):
         with ThreadPoolExecutor(max_workers=4) as pool:
@@ -188,13 +187,18 @@ def _rank(
             )
         )
 
+    # 短 JSON 只需给出图片编号，避免 DeepSeek 把输出额度用在思考过程上。
+    options = {}
+    if urlsplit(llm.base_url).hostname == "api.deepseek.com":
+        options["thinking"] = {"type": "disabled"}
     try:
         with _requests:
             response = requests.post(
-                f"{ECNU_API}/chat/completions",
-                headers={"Authorization": f"Bearer {key}"},
+                f"{llm.base_url.rstrip('/')}/chat/completions",
+                headers={"Authorization": f"Bearer {llm.api_key}"},
                 json={
-                    "model": ECNU_MODEL,
+                    **options,
+                    "model": llm.model,
                     "messages": [{"role": "user", "content": content}],
                     "response_format": {"type": "json_object"},
                     "temperature": 0,

@@ -59,15 +59,20 @@ class Settings(BaseSettings):
 # 创建全局配置实例
 settings = Settings()
 
-ECNU_API = "https://chat.ecnu.edu.cn/open/api/v1"
-ECNU_MODEL = "ecnu-max"
 
-
-def llm_model_id() -> str | None:
-    base_url = os.getenv("LLM_BASE_URL") or settings.openai_base_url
-    if urlsplit(base_url).hostname == urlsplit(ECNU_API).hostname:
-        return ECNU_MODEL
-    return os.getenv("LLM_MODEL_ID")
+def llm_options() -> dict[str, str]:
+    """显式配置优先，避免混用不同服务商的地址和密钥。"""
+    names = ("LLM_MODEL_ID", "LLM_API_KEY", "LLM_BASE_URL")
+    if not any(name in os.environ for name in names):
+        return {}  # 兼容原有的 HelloAgents 自动配置
+    model, key, base = (os.getenv(name, "").strip() for name in names)
+    if not all((model, key, base)):
+        raise ValueError("请同时填写 LLM_MODEL_ID、LLM_API_KEY 和 LLM_BASE_URL。")
+    base = base.rstrip("/").removesuffix("/chat/completions").rstrip("/")
+    url = urlsplit(base)
+    if url.scheme not in ("https", "http") or not url.hostname or url.username is not None or url.query or url.fragment:
+        raise ValueError("LLM_BASE_URL 应为模型服务的 API 根地址。")
+    return dict(provider="custom", model=model, api_key=key, base_url=base)
 
 
 def get_settings() -> Settings:
@@ -84,10 +89,11 @@ def validate_config():
     if not settings.amap_api_key:
         errors.append("AMAP_API_KEY未配置")
 
-    # HelloAgentsLLM会自动从LLM_API_KEY读取,不强制要求OPENAI_API_KEY
-    llm_api_key = os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY")
-    if not llm_api_key:
-        warnings.append("LLM_API_KEY或OPENAI_API_KEY未配置,LLM功能可能无法使用")
+    try:
+        if not llm_options() and not settings.openai_api_key:
+            warnings.append("未配置 LLM，请检查 backend/.env")
+    except ValueError as exc:
+        warnings.append(str(exc))
 
     if errors:
         error_msg = "配置错误:\n" + "\n".join(f"  - {e}" for e in errors)

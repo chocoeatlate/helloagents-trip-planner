@@ -1071,6 +1071,60 @@ class WeatherTests(unittest.TestCase):
         ])
 
 
+class ModelSwitchTests(unittest.TestCase):
+    def test_agents_and_photos_use_the_same_configured_endpoint(self):
+        from app.services import llm_service, photo_ranking
+
+        url = "https://store.is.autonavi.com/view.jpg"
+        for base, model in (
+            ("https://chat.ecnu.edu.cn/open/api/v1/", "school-test-model"),
+            ("https://api.deepseek.com", "deepseek-flash"),
+            ("https://example.test/v1/chat/completions", "vision-test"),
+        ):
+            env = dict(LLM_MODEL_ID=model, LLM_BASE_URL=base, LLM_API_KEY="offline-key",
+                       OPENAI_API_KEY="unrelated", DEEPSEEK_API_KEY="unrelated")
+            with (
+                self.subTest(model=model),
+                patch.dict("os.environ", env),
+                patch.object(llm_service, "_llm_instance", None),
+                patch.object(photo_ranking.requests, "post") as post,
+            ):
+                photo_ranking._rank.cache_clear()
+                self.addCleanup(photo_ranking._rank.cache_clear)
+                planner = MultiAgentTripPlanner()
+                endpoint = base.rstrip("/").removesuffix("/chat/completions")
+                for agent in (planner.intent_agent, planner.planner_agent, planner.hotel_agent, planner.reviewer_agent):
+                    self.assertIs(agent.llm, planner.llm)
+                self.assertEqual((planner.llm.base_url, planner.llm.model, planner.llm.api_key),
+                                 (endpoint, model, "offline-key"))
+                post.return_value.json.return_value = {
+                    "choices": [{"message": {"content": '{"featured":[1]}'}}],
+                }
+                photos, _ = photo_ranking.rank_amap_photos("测试市", PARK, ((url, ""),))
+                self.assertEqual(photos, (url,))
+                self.assertEqual(post.call_args.args[0], endpoint + "/chat/completions")
+                self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], "Bearer offline-key")
+                body = post.call_args.kwargs["json"]
+                self.assertEqual(body["model"], model)
+                self.assertEqual(body.get("thinking"), {"type": "disabled"} if model == "deepseek-flash" else None)
+
+    def test_incomplete_config_does_not_send_another_providers_key(self):
+        from app.services import llm_service, photo_ranking
+
+        with (
+            patch.dict("os.environ", LLM_MODEL_ID="vision", LLM_BASE_URL="https://example.test/v1",
+                       LLM_API_KEY="", OPENAI_API_KEY="unrelated"),
+            patch.object(llm_service, "_llm_instance", None),
+            patch.object(photo_ranking.requests, "post") as post,
+        ):
+            with self.assertRaises(ValueError):
+                llm_service.get_llm()
+            self.assertEqual(photo_ranking.rank_amap_photos(
+                "测试市", PARK, (("https://store.is.autonavi.com/unused.jpg", ""),)
+            ), ((), ""))
+            post.assert_not_called()
+
+
 class BundPhotoTests(unittest.TestCase):
     def test_bund_requires_west_bank_as_picture_subject(self):
         from app.services import photo_ranking as ranking
@@ -1080,9 +1134,9 @@ class BundPhotoTests(unittest.TestCase):
         pictures = ((west, "外滩"), (east, "外滩"))
         response = Mock()
         with (
-            patch.object(ranking, "getenv", side_effect=lambda key: {
-                "LLM_BASE_URL": ranking.ECNU_API, "LLM_API_KEY": "offline-key",
-            }.get(key)),
+            patch.object(ranking, "get_llm", return_value=Mock(
+                base_url="https://example.test/v1", model="vision", api_key="offline-key",
+            )),
             patch.object(ranking.requests, "post", return_value=response) as post,
         ):
             self.addCleanup(ranking._rank.cache_clear)

@@ -38,7 +38,16 @@ py -3.13 -m venv .venv
 if (!(Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-编辑 `backend/.env`。模板已设置学校模型地址 `LLM_BASE_URL` 和模型名 `LLM_MODEL_ID=ecnu-max`。填写学校的 `LLM_API_KEY` 和高德 **Web 服务** 的 `AMAP_API_KEY`。如需 Unsplash 搜图和换图，再填写 `UNSPLASH_ACCESS_KEY`。照片视觉核验依赖学校模型接口。
+编辑 `backend/.env`，填写高德 **Web 服务** 的 `AMAP_API_KEY`。如需 Unsplash 搜图和换图，再填写 `UNSPLASH_ACCESS_KEY`。
+
+四个智能体和照片核验共用一套模型配置。选择一行，将对应的模型名、接口地址和自己的 `LLM_API_KEY` 写入文件。切换后停止并重新启动后端即可。
+
+| 服务 | `LLM_MODEL_ID` | `LLM_BASE_URL` |
+| --- | --- | --- |
+| 学校开放平台（默认） | `ecnu-max` | `https://chat.ecnu.edu.cn/open/api/v1` |
+| [DeepSeek](https://api-docs.deepseek.com/zh-cn/) | `deepseek-flash` | `https://api.deepseek.com` |
+
+其他模型须兼容 OpenAI Chat Completions 和 JSON 输出。景点配图及换图还需支持图片输入。无法核验时保留景点，留空照片。
 
 ```powershell
 .\.venv\Scripts\python.exe run.py
