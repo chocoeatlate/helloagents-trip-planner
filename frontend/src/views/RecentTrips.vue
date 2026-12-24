@@ -1,7 +1,7 @@
 <template>
   <details class="recent">
     <summary>最近行程 · {{ trips.length }}</summary>
-    <p>当前标签页最多保存 8 份行程，刷新后仍可查看，关闭标签页后清空。</p>
+    <p>行程仅保存在当前标签页，刷新后仍可查看，关闭标签页后清空。</p>
     <div v-for="row in trips" :key="row.id" class="saved">
       <div>
         <strong>{{ row.plan.city }}</strong>　{{ row.plan.start_date }} 至 {{ row.plan.end_date }}

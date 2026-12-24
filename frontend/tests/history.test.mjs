@@ -61,10 +61,32 @@ test('opens independent snapshots, avoids duplicates, and deletes one entry', ()
     ['苏州'],
   )
 })
-test('keeps only the most recent eight', () => {
-  for (let n = 0; n < 12; n++) saveTrip(plan('城市' + n))
-  assert.equal(readHistory().length, 8)
-  assert.equal(readHistory().at(-1).plan.city, '城市4')
+test('keeps the entire tab history in newest-first order across reloads', async () => {
+  const cities = Array.from({ length: 50 }, (_, n) => '城市' + n)
+  for (const city of cities) assert.equal(saveTrip(plan(city)), true)
+  const reloaded = await import('../src/history.ts?many-trips')
+  assert.deepEqual(reloaded.readHistory().map((row) => row.plan.city), cities.reverse())
+})
+test('retains large histories while the browser has space', () => {
+  const large = plan('西安')
+  large.journey.notes.push('x'.repeat(1_900_000))
+  assert.equal(saveTrip(large), true)
+  assert.equal(saveTrip(plan('重庆')), true)
+  assert.deepEqual(readHistory().map((row) => row.plan.city), ['重庆', '西安'])
+})
+test('never evicts older trips to fit a new one when storage is full', () => {
+  saveTrip(plan('杭州'))
+  saveTrip(plan('南京'))
+  const write = sessionStorage.setItem
+  sessionStorage.setItem = (key, value) => {
+    if (key !== 'tripPlan' && JSON.parse(value).length > 2) {
+      throw new DOMException('full', 'QuotaExceededError')
+    }
+    write(key, value)
+  }
+  assert.equal(saveTrip(plan('苏州')), false)
+  assert.equal(currentTrip().city, '苏州')
+  assert.deepEqual(readHistory().map((row) => row.plan.city), ['南京', '杭州'])
 })
 test('skips malformed records, invalid JSON and incompatible schema', () => {
   saveTrip(plan('北京'))

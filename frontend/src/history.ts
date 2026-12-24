@@ -7,7 +7,6 @@ export interface SavedTrip {
 }
 
 const key = 'trip-planner.history.v1'
-const limit = 8
 let current: string | undefined
 
 try {
@@ -77,20 +76,18 @@ function parseHistory(raw: string | null): SavedTrip[] {
   try {
     const data = JSON.parse(raw || '[]')
     if (!Array.isArray(data)) return []
-    return data
-      .filter((row) => {
-        try {
-          return (
-            typeof row.id === 'string' &&
-            typeof row.savedAt === 'string' &&
-            Number.isFinite(Date.parse(row.savedAt)) &&
-            valid(row.plan)
-          )
-        } catch {
-          return false
-        }
-      })
-      .slice(0, limit)
+    return data.filter((row) => {
+      try {
+        return (
+          typeof row.id === 'string' &&
+          typeof row.savedAt === 'string' &&
+          Number.isFinite(Date.parse(row.savedAt)) &&
+          valid(row.plan)
+        )
+      } catch {
+        return false
+      }
+    })
   } catch {
     return []
   }
@@ -148,21 +145,11 @@ export function saveTrip(plan: TripPlan): boolean {
     const entries = [
       row,
       ...parseHistory(sessionStorage.getItem(key)).filter((r) => JSON.stringify(r.plan) !== current),
-    ].slice(0, limit)
-    while (entries.length) {
-      try {
-        const data = JSON.stringify(entries)
-        if (data.length <= 1_900_000) {
-          sessionStorage.setItem(key, data)
-          return true
-        }
-      } catch (e) {
-        if ((e as Error).name !== 'QuotaExceededError') return false
-      }
-      entries.pop()
-    }
+    ]
+    // 写入超出浏览器容量时保留原记录，由页面提示本次保存失败。
+    sessionStorage.setItem(key, JSON.stringify(entries))
+    return true
   } catch {
     return false
   }
-  return false
 }
