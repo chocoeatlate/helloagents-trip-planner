@@ -71,6 +71,6 @@ npm.cmd run dev
 
 打开终端显示的地址，默认为 [http://localhost:5173](http://localhost:5173)。以后启动只需在对应目录运行各自的启动命令。按 Ctrl+C 停止服务。两份 `.env` 仅在本地保存，前端直配安全密钥仅用于本地开发。
 
-## 来源与许可
+## 来源
 
-本项目基于 Datawhale [Hello-Agents 第 13 章](https://github.com/datawhalechina/hello-agents/tree/main/docs/chapter13)的[智能旅行助手](https://github.com/datawhalechina/hello-agents/tree/main/code/chapter13/helloagents-trip-planner)改编，扩展了抵离排程、预算约束、地点核验和行程复核等功能。原作者为 Hello-Agents 项目贡献者，沿用[原项目许可](https://github.com/datawhalechina/hello-agents/blob/main/LICENSE.txt)和 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/deed.zh-hans)。天气数据来自高德和 [Open-Meteo](https://open-meteo.com/)，第三方接口及图片适用各自的使用条款。
+本项目基于 Datawhale [Hello-Agents 第 13 章](https://github.com/datawhalechina/hello-agents/tree/main/docs/chapter13)的[智能旅行助手](https://github.com/datawhalechina/hello-agents/tree/main/code/chapter13/helloagents-trip-planner)改编，扩展了抵离时刻、预算约束、地点核验和行程复核等功能。天气数据来自高德和 [Open-Meteo](https://open-meteo.com/)。
