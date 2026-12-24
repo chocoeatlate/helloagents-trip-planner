@@ -15,6 +15,7 @@ from .dining import attach_dining
 from .hotel_selection import proximity, recommend_hotels
 from .journey_timeline import (
     build_windows,
+    can_finish_dinner,
     meal_bounds,
     meals_for_order,
     rank_sights,
@@ -346,7 +347,26 @@ def verify_timeline(req, plan, windows, choice):
         if w.direct and w.finish and day.legs and day.legs[-1].destination != w.finish.name:
             raise ReviewError("缺少到离开地点的接驳")
         meal_window = meals_for_order(req, day, w, day.attractions, plan.constraints)
-        if [m.type for m in day.meals] != meal_window.meals:
+        expected_meals = meal_window.meals.copy()
+        actual_meals = [m.type for m in day.meals]
+        if w.direct and "dinner" in expected_meals and "dinner" not in actual_meals:
+            transfer_start = next(
+                (
+                    datetime.fromisoformat(e["start"])
+                    for e in reversed(events)
+                    if e.get("leg", {}).get("destination") == w.finish.name
+                    and e["start"][:10] == day.date
+                ),
+                None,
+            )
+            last_visit_end = (
+                datetime.fromisoformat(day.date + "T" + day.attractions[-1].visit_end)
+                if day.attractions
+                else w.start
+            )
+            if transfer_start and not can_finish_dinner(day.date, last_visit_end, transfer_start):
+                expected_meals.remove("dinner")
+        if actual_meals != expected_meals:
             raise ReviewError("可用时段缺少应安排的餐次，请重新规划。")
         if (
             w.half

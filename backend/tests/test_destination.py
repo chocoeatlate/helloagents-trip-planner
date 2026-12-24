@@ -407,7 +407,8 @@ class DestinationTests(unittest.TestCase):
             "dinner": ("17:00", "19:00"),
         }
         for day in plan.days:
-            self.assertEqual([m.type for m in day.meals], list(limits))
+            expected = list(limits) if day.day_index else ["lunch", "dinner"]
+            self.assertEqual([m.type for m in day.meals], expected)
             for meal in day.meals:
                 start = connections.moment(day.date, meal.start_time)
                 self.assertGreaterEqual(meal.start_time, limits[meal.type][0])
@@ -673,18 +674,39 @@ class DestinationTests(unittest.TestCase):
         late = self.generate(request("20:05", "22:50"), [[]])
         self.assertFalse(late.days[0].meals)
         early = self.generate(request("08:50", "12:30"), [[PARK]], [PARK])
-        breakfast, lunch = early.days[0].meals
-        self.assertEqual((breakfast.type, breakfast.start_time), ("breakfast", "08:50"))
+        [lunch] = early.days[0].meals
         self.assertLessEqual(lunch.start_time, "11:30")
         self.assertEqual(lunch.type, "lunch")
-        label = f"早餐 · 建议在{PARK}附近用餐"
-        self.assertTrue(
-            any(e["title"] == label and e["end"] == MON + "T09:30" for e in early.journey["events"])
-        )
+        self.assertFalse(any(e["title"].startswith("早餐") for e in early.journey["events"]))
         short = self.generate(request("17:40", "18:20"), [[]])
-        self.assertEqual(
-            [(m.type, m.start_time, m.minutes) for m in short.days[0].meals], [("dinner", "17:40", 40)]
-        )
+        self.assertFalse(short.days[0].meals)
+
+    def test_last_day_dinner_depends_on_departure_after_hub_transfer(self):
+        for departure, has_dinner in [("17:00", False), ("18:00", False), ("20:00", True)]:
+            with self.subTest(departure=departure):
+                req = request("09:00", departure, True, departure_place="乙站")
+                plan = self.generate(req, [[PARK], [PARK]], [PARK])
+                meals = plan.days[-1].meals
+                self.assertEqual([m.type for m in meals], ["breakfast", "lunch"] + ["dinner"] * has_dinner)
+                if has_dinner:
+                    self.assertEqual(meals[-1].minutes, 70)
+                    dinner_end = connections.plus(connections.moment(TUE, meals[-1].start_time), 70)
+                    self.assertLessEqual(connections.stamp(dinner_end), plan.journey["events"][-2]["start"])
+                food = next(line for line in plan.journey["costs"]["lines"] if line["category"] == "food")
+                self.assertEqual(food["each"], 270 + 80 * has_dinner)
+
+    def test_same_day_dinner_allows_for_route_to_departure_hub(self):
+        def hub_leg(city, left, right, *args):
+            route = leg(city, left, right, *args)
+            return route.model_copy(update={"minutes": duration if right.name == "乙站" else 12})
+
+        for duration, has_dinner in [(12, True), (90, False)]:
+            with self.subTest(transfer_minutes=duration):
+                with patch("app.services.trip_inspector.travel_leg", side_effect=hub_leg):
+                    req = request("09:00", "20:00", departure_place="乙站")
+                    plan = self.generate(req, [[PARK]], [PARK])
+                self.assertEqual([m.type for m in plan.days[0].meals], ["lunch"] + ["dinner"] * has_dinner)
+                self.assertEqual(plan.journey["events"][-2]["leg"]["minutes"], duration)
 
     def test_terminal_estimates_differ_by_station_and_flight_details(self):
         req = request()
