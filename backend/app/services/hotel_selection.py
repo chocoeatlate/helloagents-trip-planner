@@ -8,6 +8,7 @@ from ..models.schemas import DayPlan, Hotel, Location, TripPlan, TripRequest
 from .amap_service import city_center, nearby_places, parse_amap_location, same_city, search_amap_places
 from .trip_routes import meters
 from .travel_needs import GROUPS
+from .planning_time import interactive_plan
 
 
 def proximity(point: Location, days: list[DayPlan], center: Location | None) -> tuple[float, str]:
@@ -145,7 +146,7 @@ def recommend_hotels(plan: TripPlan, request: TripRequest, agent, boundaries=Non
     def quote_rooms():
         agent.clear_history()
         raw = agent.run(json.dumps(prompt, ensure_ascii=False), temperature=0.2,
-                        response_format={"type": "json_object"}, timeout=60)
+                        response_format={"type": "json_object"}, timeout=9 if interactive_plan() else 60)
         return json.loads(raw[raw.find("{"):raw.rfind("}") + 1])
 
     # 只重试模型估价，不重复搜索高德酒店和市中心。

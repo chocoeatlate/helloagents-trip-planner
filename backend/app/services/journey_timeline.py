@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from itertools import chain
 
 from ..models.schemas import Meal
 from .amap_service import MapUnavailable
@@ -30,7 +31,7 @@ from .timetable import (
 from .travel_needs import matches_required
 from .trip_inspector import ReviewError, half_days
 from .trip_routes import for_party, meters
-from .planning_time import remaining_seconds
+from .planning_time import interactive_plan, remaining_seconds, target_seconds
 
 
 def meal_bounds(day, kind, *, late_breakfast=False):
@@ -270,15 +271,24 @@ def orders(inspector, day, required, editing, req, rules, window):
     # 判断尝试顺序。不同分钟的班次可能不同，所以只推迟、不据此判定不可达。
     deferred = []
     smallest = max(minimum, 1)
+    start_legs = len(inspector.legs)
+    left = max(1, req.travel_days - day.day_index)
     for size in range(max_size, smallest - 1, -1):
         initial = len(inspector.legs)
-        for path in ranked_paths(size):
+        paths = ranked_paths(size)
+        for path in paths:
             # 临近时限时，先试能满足必去和每日下限的紧凑组合，给复核留时间。
             # 若未找到可行路线，仍可继续尝试推迟的组合。
-            if (size > smallest and len(inspector.legs) - initial >= size + 1
-                    and remaining_seconds() < 30 + 4 * (req.travel_days - day.day_index)):
-                deferred.append(path)
-                continue
+            spent = len(inspector.legs) - start_legs
+            attempts = len(inspector.legs) - initial
+            seconds = target_seconds()
+            # 每天共享搜索时间，优先为后续日期和复核留出时间。只推迟可选组合。
+            allowance = max(2, min(size + 2, (seconds - 7) / left))
+            limited = interactive_plan() and (attempts >= allowance or (spent >= max_size + 5 and attempts > 0))
+            urgent = attempts >= size + 1 and remaining_seconds() < 30 + 4 * left
+            if size > smallest and (limited or urgent):
+                deferred.append(chain((path,), paths))
+                break
             if size > smallest and inspector.shortest_observed:
                 adjusted = meals_for_order(req, day, window, path, rules)
                 estimates = _latest_arrivals(
@@ -286,11 +296,11 @@ def orders(inspector, day, required, editing, req, rules, window):
                     hints=inspector.shortest_observed,
                 )
                 if minutes(moment(day.date, "00:00"), window.start) > estimates[0][-1]:
-                    deferred.append(path)
+                    deferred.append((path,))
                     continue
             yield path
     # 没有可行方案时，所有推迟的顺序仍按准确出发时刻复算。
-    yield from deferred
+    yield from chain.from_iterable(deferred)
     if minimum == 0:
         yield ()
 

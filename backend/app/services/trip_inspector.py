@@ -45,10 +45,16 @@ def half_days(request: TripRequest) -> set[int]:
     return days
 
 
-def verified_place(city: str, name: str, include_photos: bool) -> dict:
+def verified_place(city: str, name: str, include_photos: bool, candidate=None) -> dict:
     if transit_name(name):
         raise ReviewError(f"{name}为交通设施，请改选当地代表性游览点")
-    poi = find_attraction_place(city, name)
+    from .attraction_photos import _match_score
+    # 只复用本次高德搜索中名称唯一、城市与类别一致的实际地点。别名和分馆仍单独查。
+    if (candidate and candidate.get("name") == name and _match_score(candidate, city, name) == 5
+            and parse_amap_location(candidate.get("location")) and not name.endswith("商圈")):
+        poi = candidate
+    else:
+        poi = find_attraction_place(city, name)
     if not poi or not poi.get("id"):
         raise ReviewError(f"{name}暂未匹配到当地景点，请核对城市和景点全名，或稍后重试")
     if re.search(r"暂停(?:开放|营业)|暂时闭馆|已关闭|永久关闭", poi.get("name", "")):
@@ -253,6 +259,7 @@ class TripInspector:
     def __init__(self, checkpoint=None):
         self.checkpoint = checkpoint
         self.places = {}
+        self.candidates = {}
         self.unavailable = set()  # 仅供本次请求后续组合备选景点使用
         self.legs = {}
         # 仅比较候选顺序，不得作为任何一段的实际公交路线或计费依据。
@@ -267,7 +274,8 @@ class TripInspector:
         failures = []
         with ThreadPoolExecutor(max_workers=4) as pool:
             lookups = {
-                name: pool.submit(copy_context().run, verified_place, plan.city, name, photos and not editing)
+                name: pool.submit(copy_context().run, verified_place, plan.city, name,
+                                  photos and not editing, self.candidates.get(name))
                 for name in pending
             }
             for name, lookup in lookups.items():

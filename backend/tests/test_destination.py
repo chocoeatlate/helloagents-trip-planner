@@ -301,6 +301,66 @@ class DestinationTests(unittest.TestCase):
         self.assertEqual(p.days[0].attractions[0].name, PARK)
         self.assertIn("闭馆", "".join(p.journey["explanations"]))
 
+    def enable_response_target(self, seconds=50):
+        from time import monotonic
+        from app.services.planning_time import response_target
+        token = response_target.set(monotonic() + seconds)
+        self.addCleanup(response_target.reset, token)
+        self.enterContext(patch("app.services.travel_needs.search_sight_places", return_value=[]))
+
+    def test_fast_review_keeps_checked_route_if_supplementary_model_times_out(self):
+        self.enable_response_target(1)
+        self.owner.reviewer_agent.run.side_effect = TimeoutError()
+        plan = self.generate(request(overnight=True, arrival_place="甲站", departure_place="乙站"),
+                             [[PARK], [ART]], [PARK])
+        self.assertIn("未完成补充复核", plan.overall_suggestions)
+        self.owner.reviewer_agent.run.assert_called_once()
+        self.assertEqual(plan.days[0].attractions[0].official_name, PARK)
+        self.assertTrue(plan.days[1].hotel)
+        self.assertTrue(plan.days[1].legs)
+
+    def test_fast_review_accepts_suggestions_but_replans_hard_conflicts(self):
+        self.enable_response_target()
+        self.owner.reviewer_agent.run.side_effect = [
+            '{"decision":"revise","issues":["需核对指定时段"]}',
+            '{"decision":"accept","issues":["可增加休息"]}',
+        ]
+        plan = self.generate(request(), [[PARK]], [PARK])
+        self.assertEqual(self.owner.planner_agent.run.call_count, 2)
+        self.assertEqual(plan.days[0].attractions[0].name, PARK)
+        self.assertIn("需核对指定时段", self.owner.planner_agent.run.call_args.args[0])
+
+    def test_soft_target_never_relaxes_closure_or_mandatory_sights(self):
+        self.enable_response_target(0)
+        self.hours[MUSEUM] = "周一闭馆"
+        with self.assertRaisesRegex(JourneyError, "闭馆"):
+            self.generate(request(), [[MUSEUM, PARK]], [MUSEUM])
+        self.owner.reviewer_agent.run.assert_not_called()
+
+    def test_access_looks_up_other_hotels_only_if_they_can_improve_score(self):
+        access = connections.LocalAccess(request(overnight=True))
+        access.option = Mock(side_effect=lambda h, rank: Mock(score=[75, 65, 135, 182][rank]))
+        options = access.ordered_choices([0, 1, 2, 3])
+        self.assertEqual(next(options).score, 65)
+        self.assertEqual(access.option.call_count, 2)
+        self.assertEqual([option.score for option in options], [75, 135, 182])
+
+    def test_catalog_reuse_needs_unique_same_city_match_and_still_checks_hours(self):
+        from app.services.travel_needs import SightCatalog
+        self.hours["park"] = self.hours[PARK]
+        row = dict(id="park", name=PARK, cityname="测试市", type="风景名胜;公园",
+                   location="120.1,30.1", biz_ext={})
+        for hits, lookups in [
+            ({"park": row}, 0),
+            ({"park": row, "other": dict(row, id="other")}, 1),
+            ({"park": dict(row, cityname="其他市")}, 1),
+        ]:
+            self.poi.reset_mock()
+            self.catalog.return_value = SightCatalog([{"地点": PARK}], {PARK: hits})
+            plan = self.generate(request(), [[PARK]])
+            self.assertEqual(self.poi.call_count, lookups)
+            self.assertEqual(plan.days[0].attractions[0].weekly_hours, self.hours[PARK])
+
     def test_first_draft_timeout_retries_without_restarting_city_search(self):
         req = request(overnight=True, arrival_place="甲站", departure_place="甲站")
         draft = self.owner.planner_agent.run
@@ -1123,6 +1183,25 @@ class RouteSearchTests(unittest.TestCase):
         self.assertEqual([len(path) for path in actual[:2]], [3, 2])
         self.assertCountEqual(actual, expected)
         self.assertTrue(all("甲" in path and len(path) >= 2 for path in actual))
+
+    def test_limited_search_revisits_all_deferred_routes(self):
+        from app.services.journey_timeline import orders
+        from app.services.planning_time import response_target
+        self.rules.min_places = 2
+        self.rules.max_places = 3
+        def paths():
+            for path in orders(self.inspector, self.day, self.items[:1], False,
+                               self.req, self.rules, self.window):
+                yield tuple(item.name for item in path)
+        expected = list(paths())
+        token = response_target.set(0)
+        self.addCleanup(response_target.reset, token)
+        candidates = paths()
+        first = next(candidates)
+        self.inspector.legs.update({"first": None, "second": None})
+        actual = [first, *candidates]
+        self.assertEqual([len(p) for p in actual[:2]], [3, 2])
+        self.assertCountEqual(actual, expected)
 
     def test_transit_retains_date_time_and_direction_but_taxi_reuses_route(self):
         from app.models.schemas import RouteInfo, TransitRide

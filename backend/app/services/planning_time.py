@@ -7,6 +7,17 @@ from time import monotonic
 
 
 planning_window: ContextVar[tuple[float, Event] | None] = ContextVar("planning_window", default=None)
+response_target: ContextVar[float | None] = ContextVar("response_target", default=None)
+
+
+def interactive_plan() -> bool:
+    return response_target.get() is not None
+
+
+def target_seconds() -> float:
+    """首份可行行程的软目标，不能用它把仍在计算的请求截断。"""
+    target = response_target.get()
+    return float("inf") if target is None else max(0.0, target - monotonic())
 
 
 def remaining_seconds() -> float:

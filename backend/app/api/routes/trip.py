@@ -20,7 +20,7 @@ from ...models.schemas import (
     validate_travelers,
 )
 from ...services.trip_inspector import ReviewError, TripInspector
-from ...services.planning_time import planning_window
+from ...services.planning_time import planning_window, response_target
 
 router = APIRouter(prefix="/trip", tags=["旅行规划"])
 
@@ -110,6 +110,7 @@ async def _bounded_plan(request, previous=None, notify=None, *, defer_photos=Fal
 
     seconds = _time_limit(request.travel_days)
     token = planning_window.set((monotonic() + seconds, stopped))
+    target_token = response_target.set(monotonic() + 55)
     try:
         return await asyncio.wait_for(
             asyncio.to_thread(_generate, request, previous, progress, defer_photos=defer_photos),
@@ -124,6 +125,7 @@ async def _bounded_plan(request, previous=None, notify=None, *, defer_photos=Fal
         ) from None
     finally:
         stopped.set()
+        response_target.reset(target_token)
         planning_window.reset(token)
 
 

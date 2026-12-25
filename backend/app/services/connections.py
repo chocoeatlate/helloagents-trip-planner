@@ -332,13 +332,14 @@ class LocalAccess:
             if j.arrival_place
             else None
         )
-        self.exit = (
-            self.locate(
-                req.city, j.departure_place, "离开枢纽", *([j.departure_id] if j.departure_id else [])
-            )
-            if j.departure_place
-            else None
-        )
+        self.exit = None
+        if j.departure_place:
+            if j.departure_place == j.arrival_place and j.departure_id == j.arrival_id:
+                self.exit = self.entry
+            else:
+                self.exit = self.locate(
+                    req.city, j.departure_place, "离开枢纽", *([j.departure_id] if j.departure_id else [])
+                )
         self.before = []
         self.after = []
         self.ready = self.arrival
@@ -459,16 +460,25 @@ class LocalAccess:
             direct,
         )
 
-    def choose(self, hotels):
+    def ordered_choices(self, hotels):
+        """接驳用时非负，未查酒店的最低分为序号×60。已确定名次即可排程。"""
         errors = []
         choices = []
+        found = False
         for rank, hotel in enumerate(hotels):
+            while choices and choices[0].score <= rank * 60:
+                yield choices.pop(0)
             try:
                 choices.append(self.option(hotel, rank))
+                found = True
+                choices.sort(key=lambda item: item.score)
             except ServiceUnavailable:
                 raise
             except JourneyError as exc:
                 errors.append(str(exc))
-        if not choices:
+        if not found:
             raise JourneyError(" ".join(dict.fromkeys(errors))[:420] or "没有可行的酒店与接驳组合。")
-        return sorted(choices, key=lambda item: item.score)
+        yield from choices
+
+    def choose(self, hotels):
+        return list(self.ordered_choices(hotels))

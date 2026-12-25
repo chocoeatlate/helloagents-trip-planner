@@ -1,11 +1,13 @@
 """目的地停留、行程重排与交付检查。"""
 
 import json
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from contextvars import copy_context
 from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from itertools import islice
+
+from hello_agents.core.exceptions import HelloAgentsException
 
 from ..models.journey import JourneyError, ServiceUnavailable
 from ..models.schemas import Attraction, Budget, Hotel
@@ -23,7 +25,7 @@ from .journey_timeline import (
     schedule_local,
 )
 from .meal_settings import MEAL_WINDOWS, MEALS
-from .planning_time import remaining_seconds
+from .planning_time import interactive_plan, remaining_seconds, target_seconds
 from .schedule_rules import (
     daily_bounds,
     required_name,
@@ -548,10 +550,40 @@ def finish(req, plan, windows, choice, transport, local):
             official = published_hours(attraction, day.date)
             if official:
                 attraction.weekly_hours, attraction.hours_source = official
+
+
+def _dining(req, plan):
     try:
         attach_dining(req.city, plan.days, req, plan.constraints)
     except (ValueError, TimeoutError, ConnectionError):
-        notes.append("附近餐厅暂未查到可靠信息，已保留用餐时间。")
+        plan.journey["notes"].append("附近餐厅暂未查到可靠信息，已保留用餐时间。")
+
+
+def _review_and_dine(owner, req, plan, previous, ask):
+    if not interactive_plan():
+        _dining(req, plan)
+        ask(lambda: audit(owner.reviewer_agent, req, plan, previous))
+        return True
+    # 餐厅不占用路线或改变费用。无餐饮特殊要求时，与复核并行，避免串行等候。
+    needs_dining = bool(plan.constraints.avoid_food or req._profile.dining or
+                        req.free_text_input or req.revisions or req.custom.preferences)
+    if needs_dining:
+        _dining(req, plan)
+    snapshot = plan.model_copy(deep=True)
+    pool = ThreadPoolExecutor(max_workers=1)
+    pending = pool.submit(copy_context().run, audit, owner.reviewer_agent, req, snapshot, previous)
+    try:
+        if not needs_dining:
+            _dining(req, plan)
+        try:
+            pending.result(timeout=max(1, min(8, target_seconds())))
+        except (RevisionNeeded, CancelledError):
+            raise
+        except (ValueError, TimeoutError, ConnectionError, HelloAgentsException):
+            return False
+        return True
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def prompt(req, transport, windows, catalog, forecast, rules, feedback, previous):
@@ -569,7 +601,7 @@ def prompt(req, transport, windows, catalog, forecast, rules, feedback, previous
         ],
         景点间休息分钟=rest_minutes(req),
         用餐窗口={MEALS[kind][0]: clocks for kind, clocks in MEAL_WINDOWS.items()},
-        地点候选=catalog,
+        地点候选=[{k:v for k,v in row.items() if v and k != "检索词"} for row in catalog],
         预报=[f.model_dump() for f in forecast],
         修正要求=feedback[-3:],
         上版=summary(previous) if previous else [],
@@ -619,14 +651,26 @@ def plan_journey(owner, req, previous, progress, retry, edited=None, *, defer_ph
         if progress:
             progress(stage)
 
-    def ask(operation):
+    def ask(operation, *, slow_draft=False):
+        from time import monotonic
+        started = monotonic()
+
+        def invoke():
+            try:
+                return operation()
+            except Exception as exc:
+                if isinstance(exc, (CancelledError, JourneyError, RevisionNeeded, MapUnavailable)):
+                    raise
+                if slow_draft and interactive_plan() and monotonic() - started >= 7:
+                    # 留时间给已查到的候选组合、选酒店和实际路线，避免等待三次慢初稿。
+                    raise ServiceUnavailable("规划初稿暂未返回") from None
+                raise
+
         try:
-            return retry(operation, checkpoint)
+            return retry(invoke, checkpoint)
         except (RevisionNeeded, JourneyError, MapUnavailable):
             raise
         except Exception as exc:
-            from concurrent.futures import CancelledError
-
             if isinstance(exc, CancelledError):
                 raise
             raise ServiceUnavailable("规划服务暂时不可用或未返回有效结果，请稍后重试。") from None
@@ -657,8 +701,21 @@ def plan_journey(owner, req, previous, progress, retry, edited=None, *, defer_ph
             forecast = weather()
         else:
             # 预报只依赖城市和日期。与提取需求并行，在筛选景点前汇合。
+            def load_city():
+                forecast = weather()
+                if interactive_plan():
+                    from ..models.schemas import Constraints
+                    from .travel_needs import search_terms, search_sight_places
+                    # 与需求提取并行，预热必用的同城搜索。最终仍按用户条件筛选和排序。
+                    for term in search_terms(req, forecast, Constraints()):
+                        try:
+                            search_sight_places(term, req.city)
+                        except (ValueError, TimeoutError):
+                            break
+                return forecast
+
             with ThreadPoolExecutor(max_workers=1) as pool:
-                pending_weather = pool.submit(copy_context().run, weather)
+                pending_weather = pool.submit(copy_context().run, load_city)
                 rules = ask(lambda: parse_intent(owner.intent_agent, req, transport.facts()))
                 forecast = pending_weather.result()
         req._profile = rules.profile
@@ -690,6 +747,7 @@ def plan_journey(owner, req, previous, progress, retry, edited=None, *, defer_ph
     stage = "planning"
     checkpoint()
     inspector = TripInspector(checkpoint)
+    inspector.candidates = getattr(catalog, "exact", {})
     feedback = []
     public_errors = []
     confirmed = []
@@ -724,15 +782,18 @@ def plan_journey(owner, req, previous, progress, retry, edited=None, *, defer_ph
                 usable = [row for row in catalog if row["地点"] not in inspector.unavailable]
                 query = prompt(req, transport, preview, usable, forecast, rules, feedback, previous)
                 owner.planner_agent.clear_history()
+                draft_timeout = (max(6, min(11, target_seconds() / 4)) if interactive_plan()
+                                 else min(120, max(12, remaining_seconds() / 4)))
                 try:
                     response = ask(
                         lambda: owner.planner_agent.run(
                             query, temperature=0.2, response_format={"type": "json_object"},
-                            timeout=min(120, max(12, remaining_seconds() / 4)),
-                        )
+                            timeout=draft_timeout,
+                        ),
+                        slow_draft=True,
                     )
                 except ServiceUnavailable:
-                    # 初稿接口重试后仍无返回，优先使用已查询的同城候选。
+                    # 初稿接口持续缓慢或重试失败，优先使用已查询的同城候选。
                     # 仅替代草稿，酒店、路线、预算和最终智能体复核仍须通过。
                     draft_unavailable = True
                     checkpoint()
@@ -801,11 +862,12 @@ def plan_journey(owner, req, previous, progress, retry, edited=None, *, defer_ph
                         "酒店推荐服务暂未返回可靠结果，请保留条件稍后重试。"
                     ) from None
                 try:
-                    hotel_sets[key] = transport.choose(bases)
+                    pending = transport.ordered_choices(bases)
+                    hotel_sets[key] = ([next(pending)], pending)
                 except JourneyError as exc:
                     failed_groups[key] = str(exc)
                     raise
-            choices = hotel_sets[key]
+            choices, pending = hotel_sets[key]
         except ServiceUnavailable:
             raise
         except MapUnavailable:
@@ -822,8 +884,14 @@ def plan_journey(owner, req, previous, progress, retry, edited=None, *, defer_ph
             record(exc, plan)
             continue
 
-        for choice in choices[: 1 if edited else 4]:
+        for rank in range(1 if edited else 4):
             checkpoint()
+            if rank >= len(choices):
+                candidate = next(pending, None)
+                if candidate is None:
+                    break
+                choices.append(candidate)
+            choice = choices[rank]
             plan = grouped.model_copy(deep=True)
             try:
                 windows = build_windows(req, choice)
@@ -868,9 +936,11 @@ def plan_journey(owner, req, previous, progress, retry, edited=None, *, defer_ph
                         else ""
                     )
                 finish(req, plan, windows, choice, transport, local)
-                plan.overall_suggestions = trip_advice(req, plan)
                 checkpoint()
-                ask(lambda: audit(owner.reviewer_agent, req, plan, previous))
+                reviewed = _review_and_dine(owner, req, plan, previous, ask)
+                plan.overall_suggestions = trip_advice(req, plan)
+                if not reviewed:
+                    plan.overall_suggestions += "\n路线和时间已核算，个性化要求未完成补充复核，请再核对。"
                 if not edited and not defer_photos:
                     # 只给通过复核的景点搜图，草稿重试和手动改时不消耗配图额度。
                     checkpoint()
