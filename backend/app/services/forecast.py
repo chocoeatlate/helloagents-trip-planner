@@ -10,6 +10,20 @@ import requests
 
 from ..models.schemas import WeatherInfo
 
+
+def forecast_range(days=16):
+    today = datetime.now(timezone(timedelta(hours=8))).date()
+    return today.isoformat(), (today + timedelta(days=days - 1)).isoformat()
+
+
+def missing_forecast_note(day):
+    first, last = forecast_range()
+    if day > last:
+        return "暂无该日预报，预报范围为今天起最多 16 天，请临近出行时再查"
+    if day < first:
+        return "该日期已过，暂无历史天气"
+    return "暂无对应日期预报"
+
 # https://open-meteo.com/en/docs （WMO 天气现象代码）
 _CODES = {
     0: "晴", 1: "晴间多云", 2: "多云", 3: "阴", 45: "雾", 48: "雾凇",
@@ -43,9 +57,15 @@ def _hourly(latitude: float, longitude: float, bucket: int):
     series = response.json()["hourly"]
     periods = defaultdict(dict)
     for stamp, code, temp in zip(series["time"], series["weather_code"], series["temperature_2m"]):
-        if type(code) is not int or code not in _CODES or type(temp) not in (int, float) or not isfinite(temp):
+        if (type(code) not in (int, float) or code not in _CODES
+                or type(temp) not in (int, float) or not isfinite(temp)):
             continue
-        instant = datetime.fromisoformat(stamp)
+        try:
+            instant = datetime.fromisoformat(stamp)
+        except (ValueError, TypeError):
+            continue
+        if instant.tzinfo is not None:
+            instant = instant.astimezone(timezone(timedelta(hours=8)))
         periods[instant.date().isoformat()][instant.hour] = (code, temp)
     forecasts = []
     for day, values in periods.items():
@@ -58,6 +78,8 @@ def _hourly(latitude: float, longitude: float, bucket: int):
             day_weather=_period(daytime), day_temp=round(max(t for _, t in daytime)),
             night_weather=_period(night), night_temp=round(min(t for _, t in night)),
         ))
+    if not forecasts:
+        raise ValueError("暂无完整逐小时预报")
     return forecasts
 
 

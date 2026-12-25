@@ -18,7 +18,7 @@ from app.models.schemas import (
     WeatherInfo,
 )
 from app.services import connections, journey_planner
-from app.services.amap_service import MapUnavailable
+from app.services.amap_service import MapUnavailable, OpeningHours
 from app.services.attraction_photos import PhotoSelection
 from app.services.dining import restaurant_choices
 from app.services.travel_needs import candidates, parse_intent
@@ -88,7 +88,9 @@ class DestinationTests(unittest.TestCase):
             ),
         )
         self.photos = fake("trip_inspector.select_attraction_photos", return_value=PhotoSelection())
-        fake("trip_inspector.weekly_hours", side_effect=lambda n: self.hours.get(n, ""))
+        fake("trip_inspector.opening_hours", side_effect=lambda ids: {
+            uid: OpeningHours(self.hours.get(uid, ""), MON, "") for uid in ids
+        })
         fake(
             "connections.locate",
             side_effect=lambda city, n, p: connections.Point(
@@ -445,6 +447,22 @@ class DestinationTests(unittest.TestCase):
         self.photos.reset_mock()
         self.owner.review_journey(plan)
         self.photos.assert_not_called()
+
+    def test_nanjing_memorial_moves_to_open_day_even_without_map_hours(self):
+        name = "侵华日军南京大屠杀遇难同胞纪念馆"
+        req = request(overnight=True)
+        req.city = "南京"
+        self.poi.side_effect = lambda city, n: dict(
+            id="B001905N9D" if n == name else n, name=n, location="118.74,32.04",
+            type="风景名胜;风景名胜;纪念馆" if n == name else "风景名胜;公园",
+        )
+        plan = self.generate(req, [[name], [PARK]], ["南京大屠杀遇难同胞纪念馆"])
+        self.assertEqual(plan.days[0].attractions[0].name, PARK)
+        visit = plan.days[1].attractions[0]
+        self.assertEqual(visit.official_name, name)
+        self.assertTrue("08:30" <= visit.visit_start <= "16:30")
+        self.assertLessEqual(visit.visit_end, "17:30")
+        self.assertIn("19371213.com.cn/guide", visit.hours_source)
 
     def test_closed_every_day_only_suggests(self):
         self.hours[MUSEUM] = "周一闭馆"

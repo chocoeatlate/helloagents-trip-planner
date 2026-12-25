@@ -191,6 +191,7 @@ class Attraction(BaseModel):
     official_name: str = ""
     poi_type: str = ""
     weekly_hours: str = ""
+    daily_hours: dict[str, str] = Field(default_factory=dict, exclude=True)
     hours_source: str = ""
     hours_note: str = ""
     visit_period: str = ""

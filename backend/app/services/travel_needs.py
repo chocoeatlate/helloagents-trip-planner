@@ -397,8 +397,13 @@ def name_key(name):
     return re.sub(r"[\s()（）·-]", "", name).casefold()
 
 
+_NANJING_MEMORIAL_NAMES = {"南京大屠杀纪念馆", "南京大屠杀遇难同胞纪念馆", "侵华日军南京大屠杀遇难同胞纪念馆"}
+
+
 def matches_required(wanted, actual):
     requested, place = name_key(wanted), name_key(actual)
+    if requested in _NANJING_MEMORIAL_NAMES:
+        return place in _NANJING_MEMORIAL_NAMES
     if requested and requested in place:
         return True
     suffix = r"(?:风景名胜区|文化旅游区|风景区|旅游景区|景区)$"

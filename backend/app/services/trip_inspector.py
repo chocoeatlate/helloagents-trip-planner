@@ -8,7 +8,7 @@ from itertools import permutations, combinations
 from math import comb
 
 from ..models.schemas import Budget, DayPlan, Hotel, TripPlan, TripRequest
-from .amap_service import MapUnavailable, get_amap_service, parse_amap_location, weekly_hours
+from .amap_service import MapUnavailable, get_amap_service, parse_amap_location, opening_hours
 from .attraction_photos import attraction_photo_revision, find_attraction_place, select_attraction_photos
 from .trip_routes import meters, travel_leg
 from .travel_guide import describe_place
@@ -45,7 +45,16 @@ def half_days(request: TripRequest) -> set[int]:
     return days
 
 
-def verified_place(city: str, name: str, include_photos: bool, candidate=None) -> dict:
+def _fill_hours(places):
+    by_id = opening_hours([place["poi_id"] for place in places])
+    for place in places:
+        info = by_id.get(place["poi_id"])
+        if info and info.week:
+            place["weekly_hours"] = info.week
+        place["daily_hours"] = {info.date: info.today} if info and info.today else {}
+
+
+def verified_place(city: str, name: str, include_photos: bool, candidate=None, *, defer_hours=False) -> dict:
     if transit_name(name):
         raise ReviewError(f"{name}为交通设施，请改选当地代表性游览点")
     from .attraction_photos import _match_score
@@ -69,9 +78,17 @@ def verified_place(city: str, name: str, include_photos: bool, candidate=None) -
         details["category"] = "公共商圈"
     official = poi["name"]
     kind = poi.get("type") or ""
-    rating = (poi.get("biz_ext") or {}).get("rating")
-    details.update(official_name=official, poi_type=kind, weekly_hours=weekly_hours(poi["id"]),
+    business = poi.get("biz_ext")
+    business = business if isinstance(business, dict) else {}
+    rating = business.get("rating")
+    # 旧版搜索可能只有当天时刻，只有明确说明周期时才可用于未来日期。
+    recurring = business.get("open_time")
+    if not isinstance(recurring, str) or not re.search(r"周[一二三四五六日天]|星期|每日|每天|全年", recurring):
+        recurring = ""
+    details.update(official_name=official, poi_type=kind, weekly_hours=recurring,
                    exposure=exposure(official, kind), rating=float(rating) if re.fullmatch(r"[1-5](?:\.\d+)?", str(rating)) else None)
+    if not defer_hours:
+        _fill_hours([details])
     if not re.search("商圈[)）]?$", name.strip()):
         details["category"] = kind.split("|")[0].split(";")[-1] or "景点"
     details["description"] = describe_place(city, poi, details["category"])
@@ -275,7 +292,7 @@ class TripInspector:
         with ThreadPoolExecutor(max_workers=4) as pool:
             lookups = {
                 name: pool.submit(copy_context().run, verified_place, plan.city, name,
-                                  photos and not editing, self.candidates.get(name))
+                                  photos and not editing, self.candidates.get(name), defer_hours=True)
                 for name in pending
             }
             for name, lookup in lookups.items():
@@ -285,6 +302,8 @@ class TripInspector:
                 except ReviewError as error:
                     self.unavailable.add(name)
                     failures.append(str(error))
+        if pending:
+            _fill_hours([self.places[name] for name in pending if name in self.places])
         if failures:
             raise ReviewError("。".join(failures))
         seen = set()

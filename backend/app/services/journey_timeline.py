@@ -6,6 +6,7 @@ from itertools import chain
 
 from ..models.schemas import Meal
 from .amap_service import MapUnavailable
+from .forecast import missing_forecast_note
 from .connections import event, latest_departure, minutes, moment, plus, stamp
 from .meal_settings import (
     LATE_BREAKFAST_END,
@@ -713,7 +714,8 @@ def schedule_local(req, plan, windows, inspector, editing):
             )
             == 2
         )
-        day.weather_note = f"{weather.source} 日间预报 · {weather.day_weather}" if weather else "暂无对应日期预报"
+        day.weather_note = (f"{weather.source} 日间预报 · {weather.day_weather}"
+                            if weather else missing_forecast_note(day.date))
         required = [
             a
             for a in day.attractions

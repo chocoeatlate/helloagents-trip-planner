@@ -1,16 +1,18 @@
 """高德地图服务封装。"""
 
 import time
+from collections import OrderedDict
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from math import isfinite
 from threading import Lock
-from typing import Any
+from typing import Any, NamedTuple
 
 import requests
 from hello_agents.tools import MCPTool
 
 from ..config import get_settings
-from .forecast import travel_forecast
+from .forecast import travel_forecast, forecast_range
 from .planning_time import remaining_seconds
 from ..models.schemas import Location, POIInfo, RouteInfo, TransitRide, WeatherInfo
 
@@ -138,22 +140,62 @@ def search_amap_place_detail(poi_id: str) -> dict:
     return places[0] if places else {}
 
 
-def weekly_hours(poi_id: str) -> str:
-    try:
-        return _hours(poi_id, int(time.monotonic() // 1800))
-    except ValueError:
-        return ""
+class OpeningHours(NamedTuple):
+    week: str
+    date: str
+    today: str
 
 
-@lru_cache(maxsize=512)
-def _hours(poi_id: str, bucket: int) -> str:
-    rows = _amap_query("v5/place/detail", id=poi_id, show_fields="business").get("pois") or []
-    for row in rows:
-        if row.get("id") == poi_id and isinstance(row.get("business"), dict):
-            hours = row["business"].get("opentime_week")
-            if isinstance(hours, str):
-                return hours.strip()
-    return ""
+_hours_cache: OrderedDict[str, tuple[float, OpeningHours]] = OrderedDict()
+_hours_lock = Lock()
+
+
+def _beijing_date() -> str:
+    return datetime.now(timezone(timedelta(hours=8))).date().isoformat()
+
+
+def opening_hours(poi_ids) -> dict[str, OpeningHours]:
+    """高德 ID 搜索每批最多 10 个。按 ID 匹配、缓存，不依赖返回顺序。"""
+    result = {}
+    pending = []
+    now, day = time.monotonic(), _beijing_date()
+    with _hours_lock:
+        for uid in dict.fromkeys(poi_ids):
+            if not uid or "|" in uid:
+                continue
+            cached = _hours_cache.get(uid)
+            if cached and cached[0] > now and cached[1].date == day:
+                result[uid] = cached[1]
+                _hours_cache.move_to_end(uid)
+            else:
+                pending.append(uid)
+
+    for i in range(0, len(pending), 10):
+        group = pending[i:i + 10]
+        try:
+            rows = _amap_query("v5/place/detail", id="|".join(group), show_fields="business").get("pois")
+        except MapUnavailable:
+            continue
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict) or row.get("id") not in group:
+                continue
+            uid = row["id"]
+            info = row.get("business")
+            if not isinstance(info, dict):
+                continue
+            week = info.get("opentime_week")
+            today = info.get("opentime_today")
+            value = OpeningHours(week.strip() if isinstance(week, str) else "", day,
+                                 today.strip() if isinstance(today, str) else "")
+            result[uid] = value
+            with _hours_lock:
+                _hours_cache[uid] = (now + (1800 if value.week else 300), value)
+                _hours_cache.move_to_end(uid)
+                if len(_hours_cache) > 512:
+                    _hours_cache.popitem(last=False)
+    return result
 
 
 def same_city(poi: dict, city: str) -> bool:
@@ -166,20 +208,64 @@ def same_city(poi: dict, city: str) -> bool:
 @lru_cache(maxsize=256)
 def _district(city: str) -> dict:
     records = _amap_query("config/district", keywords=city, subdistrict=0, extensions="base")
-    return next(
-        (area for area in records.get("districts") or []
-         if area.get("name", "").removesuffix("市") == city),
-        {},
-    )
+    matches = {}
+    for row in records.get("districts") or []:
+        if not isinstance(row, dict):
+            continue
+        name = row.get("name")
+        code = str(row.get("adcode") or "")
+        if not isinstance(name, str) or not _valid_code(code):
+            continue
+        if code == city or name.removesuffix("市") == city:
+            matches[code] = row
+    if len(matches) != 1:
+        # lru_cache 不缓存异常，空响应不会让整次服务运行期间都查不到该城市。
+        raise MapUnavailable("暂时无法唯一确认城市行政区划")
+    return next(iter(matches.values()))
+
+
+def _valid_code(value: str) -> bool:
+    return len(value) == 6 and value.isascii() and value.isdecimal()
+
+
+@lru_cache(maxsize=128)
+def _weather_geocode(city: str) -> dict:
+    """行政区查询未命中时，只采用同名行政区级别的结果，不以同名道路或景点代替。"""
+    rows = _amap_query("geocode/geo", address=city).get("geocodes") or []
+    matches = {}
+    for row in rows:
+        if not isinstance(row, dict) or row.get("level") not in ("市", "区县", "区", "县", "省"):
+            continue
+        code = str(row.get("adcode") or "")
+        if not _valid_code(code) or not parse_amap_location(row.get("location")):
+            continue
+        level = row.get("level")
+        key = "province" if level == "省" else "city" if level == "市" else "district"
+        name = row.get(key)
+        if not isinstance(name, str) or not name:
+            continue
+        names = (name, row.get("formatted_address"))
+        if city not in {n.removesuffix("市") for n in names if isinstance(n, str)}:
+            continue
+        matches[code] = {"name": name, "adcode": code, "center": row["location"]}
+    if len(matches) != 1:
+        raise MapUnavailable("暂未查到可核实的城市位置")
+    return next(iter(matches.values()))
 
 
 def city_center(city: str) -> Location | None:
-    return parse_amap_location(_district(city.strip().removesuffix("市")).get("center"))
+    try:
+        return parse_amap_location(_district(city.strip().removesuffix("市")).get("center"))
+    except MapUnavailable:
+        return None
 
 
 @lru_cache(maxsize=128)
 def _city_forecasts(adcode: str, bucket: int) -> list[dict]:
-    return _amap_query("weather/weatherInfo", city=adcode, extensions="all").get("forecasts") or []
+    rows = _amap_query("weather/weatherInfo", city=adcode, extensions="all").get("forecasts") or []
+    if not any(isinstance(r, dict) and r.get("casts") for r in rows):
+        raise MapUnavailable("暂未返回天气预报")
+    return rows
 
 
 def nearby_places(city: str, point: Location, types: str, radius: int, keyword: str = "") -> list[dict]:
@@ -275,29 +361,42 @@ class AmapService:
         return pois
 
     def get_weather(self, city: str, first: str = "", last: str = "") -> list[WeatherInfo]:
-        city = city.strip().removesuffix("市")
-        code_given = len(city) == 6 and city.isascii() and city.isdecimal()
-        district = {} if code_given else _district(city)
+        city = "".join(city.split()).removesuffix("市")
+        code_given = _valid_code(city)
+        if first and last:
+            start, end = forecast_range()
+            if last < start or first > end:
+                return []
+        try:
+            district = {} if code_given and not (first and last) else _district(city)
+        except MapUnavailable:
+            district = {} if code_given else _weather_geocode(city)
         adcode = city if code_given else str(district.get("adcode") or "")
         forecasts = []
-        if len(adcode) == 6 and adcode.isascii() and adcode.isdecimal():
+        if _valid_code(adcode) and (not (first and last) or first <= forecast_range(4)[1]):
             try:
                 forecasts = _city_forecasts(adcode, int(time.monotonic() // 1800))
             except MapUnavailable:
-                if not (first and last):
-                    raise
+                forecasts = []
         results = []
         for row in forecasts:
-            if not isinstance(row, dict) or not (
-                str(row.get("adcode")) == adcode or same_city({"cityname": row.get("city")}, city)
-            ):
+            if not isinstance(row, dict):
                 continue
-            for forecast in row.get("casts") or []:
-                if not isinstance(forecast, dict) or not forecast.get("dayweather"):
+            returned_code = str(row.get("adcode") or "")
+            if returned_code and returned_code != adcode:
+                continue
+            if not returned_code and not same_city({"cityname": row.get("city")}, city):
+                continue
+            if not isinstance(row.get("casts"), list):
+                continue
+            for forecast in row["casts"]:
+                if not isinstance(forecast, dict) or not isinstance(forecast.get("dayweather"), str):
                     continue
                 try:
+                    if not forecast["dayweather"].strip():
+                        continue
                     results.append(WeatherInfo(
-                        date=forecast["date"],
+                        date=datetime.fromisoformat(forecast["date"]).date().isoformat(),
                         day_weather=forecast["dayweather"],
                         night_weather=forecast.get("nightweather") or "",
                         day_temp=forecast.get("daytemp"),
@@ -307,9 +406,19 @@ class AmapService:
                     ))
                 except (KeyError, TypeError, ValueError):
                     continue
-        if first and last:
-            return travel_forecast(first, last, parse_amap_location(district.get("center")), results)
-        return results
+        if not (first and last):
+            if results:
+                return results
+            first, last = forecast_range(4)
+        center = parse_amap_location(district.get("center"))
+        if not center:
+            try:
+                alt = _district(city) if code_given else _weather_geocode(city)
+                if alt["adcode"] == adcode:
+                    center = parse_amap_location(alt["center"])
+            except MapUnavailable:
+                pass
+        return travel_forecast(first, last, center, results)
 
     def plan_route(
         self,

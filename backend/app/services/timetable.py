@@ -1,5 +1,6 @@
 """以分钟排程。开放信息取高德周营业时间，未提供的数据不推测。"""
 import re
+import unicodedata
 from datetime import date
 from functools import lru_cache
 
@@ -14,7 +15,7 @@ WEEK = "一二三四五六日"
 WHEN = r"(\d{1,2}):([0-5]\d)"
 WEEKDAYS = re.compile(r"周([一二三四五六日])(?:\s*[-至~]\s*周?([一二三四五六日]))?")
 SEASON = re.compile(r"(\d{1,2})月(?:(\d{1,2})日)?\s*[-至~]\s*(\d{1,2})月(?:(\d{1,2})日)?")
-CLOSED = re.compile("不开[放门]|闭馆|闭园|关闭|休息|不营业|停业|暂停开放")
+CLOSED = re.compile("不开[放门]|闭馆|闭园|关闭|休息|不营业|停业|暂停开放|休馆|休园")
 ENTRY = re.compile(r"(?:最晚(?:进入|入[场馆园])|停止(?:入[场馆园]|检票))\s*[: ]?\s*" + WHEN
                    + "|" + WHEN + r"\s*停止(?:入[场馆园]|检票)(?!\s*:?\s*\d)")
 
@@ -27,11 +28,36 @@ def _between(value, start, end):
     return start <= value <= end if start <= end else value >= start or value <= end
 
 
+def _normalize_hours(raw):
+    text = unicodedata.normalize("NFKC", raw).replace("星期", "周").replace("周天", "周日")
+    text = re.sub("[–—－〜～]", "-", text).replace("至次日", "至").replace("到", "至")
+    text = re.sub(r"(?<=\d)\s*:\s*(?=\d)", ":", text)
+    text = re.sub(r"(\d{1,2}:\d{2}):00(?!\d)", r"\1", text)
+    text = re.sub(r"(\d{1,2})[点时](?!间)(?:([0-5]?\d)分?)?",
+                  lambda m: f"{m[1]}:{int(m[2] or 0):02d}", text)
+    text = re.sub(r"(?:下午|晚上)\s*(\d{1,2}):([0-5]\d)",
+                  lambda m: f"{int(m[1]) + 12 if 0 < int(m[1]) < 12 else int(m[1])}:{m[2]}", text)
+    text = re.sub(r"(?:上午|早上)\s*(?=\d{1,2}:)", "", text)
+    text = text.replace("最迟入", "最晚入").replace("截止入", "停止入")
+    text = text.replace("停止进入", "停止入场").replace("停止进馆", "停止入馆")
+    text = re.sub(r";\s*(?=(?:\d{1,2}:\d{2}\s*)?(?:停止|最晚)入[场馆园])", ",", text)
+    # 周二、三、四、五等省略了重复的“周”。
+    text = re.sub(r"周[一二三四五六日](?:[、,][一二三四五六日])+",
+                  lambda m: re.sub(r"([、,])", r"\1周", m[0]), text)
+    # 将接在时段后的周休说明独立出来，避免将“每日9-17，每周一闭馆”解析反了。
+    text = re.sub(r"(?<=[馆园场)])[,。\s]+(?=(?:每逢|逢|每)?周[一二三四五六日])", ";", text)
+    text = re.sub(r"(?<=\d)[ ,(。]*(?=(?:每逢|逢|每)?周[一二三四五六日])", ";", text)
+    return text
+
+
 @lru_cache(maxsize=2048)
 def windows(raw: str, when: str):
     """返回当天可用时段（含最晚进场），空元组为按常规周历闭馆，None 表示资料不足。"""
     d = date.fromisoformat(when)
-    text = re.sub("[–—－〜～]", "-", raw.replace("星期", "周").replace("周天", "周日").replace("：", ":"))
+    text = _normalize_hours(raw)
+    dated = re.match(r"仅 (\d{4}-\d{2}-\d{2}) 当日", text)
+    if dated and dated[1] != when:
+        return None
     if not text:
         return None
     periods = []
@@ -46,14 +72,15 @@ def windows(raw: str, when: str):
             continue
         days = {i for start, end in WEEKDAYS.findall(clause) for i in range(7)
                 if _between(i, WEEK.index(start), WEEK.index(end or start))}
-        times = re.findall(WHEN + r"\s*[-至~]\s*" + WHEN, clause)
-        if days and times:
+        times = re.findall(WHEN + r"\s*[-至~]\s*(?:次日)?\s*" + WHEN, clause)
+        all_day = re.search(r"全天开放|24小时(?:开放|营业)|(?:^|[\s:日天])24小时\s*$", clause)
+        if days and (times or all_day):
             listed.update(days)
         if days and d.weekday() not in days:
             continue
         if not times and CLOSED.search(clause):
             return ()
-        if "24小时" in clause or "全天开放" in clause:
+        if all_day:
             periods.append((0, 1440, 1440))
         entry = ENTRY.search(clause)
         cutoff = 1440
@@ -103,6 +130,10 @@ def light_rain(w):
 
 def published_hours(item, when):
     """仅给精确匹配的场馆补充有政府或馆方出处的日场时间。"""
+    if item.poi_id == "B001905N9D" and item.official_name == "侵华日军南京大屠杀遇难同胞纪念馆":
+        return ("周二至周日 08:30-17:30，16:30 停止入馆；周一闭馆（法定节假日除外）。"
+                "须实名预约，节假日及临时调整以馆方公告为准。",
+                "https://www.19371213.com.cn/guide/how/")
     if item.poi_id == "B0GKOS77AU" and item.official_name == "上海四行仓库抗战纪念馆":
         return ("周二至周日 09:00-16:30 最晚入场 16:00；周一闭馆（法定假日除外）",
                 "https://whlyj.sh.gov.cn/gqfc/20260506/5fab99c9b7364ab8839d4288fa5db12f.html")
@@ -114,7 +145,12 @@ def published_hours(item, when):
 
 def hours_for(item, day):
     official = published_hours(item, day)
-    return windows(official[0] if official else item.weekly_hours, day)
+    if official:
+        return windows(official[0], day)
+    weekly = windows(item.weekly_hours, day)
+    if weekly is None and day in item.daily_hours:
+        return windows(item.daily_hours[day], day)
+    return weekly
 
 
 def needs_verified_hours(item):

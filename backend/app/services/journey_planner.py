@@ -34,7 +34,7 @@ from .schedule_rules import (
     visit_limit,
 )
 from .ticket_prices import published_price
-from .timetable import published_hours
+from .timetable import published_hours, windows as parse_hours
 from .travel_guide import trip_advice
 from .travel_needs import RevisionNeeded, audit, check_intent, summary
 from .trip_inspector import (
@@ -550,6 +550,10 @@ def finish(req, plan, windows, choice, transport, local):
             official = published_hours(attraction, day.date)
             if official:
                 attraction.weekly_hours, attraction.hours_source = official
+            elif day.date in attraction.daily_hours:
+                if (parse_hours(attraction.weekly_hours, day.date) is None
+                        and parse_hours(attraction.daily_hours[day.date], day.date) is not None):
+                    attraction.weekly_hours = f"仅 {day.date} 当日：{attraction.daily_hours[day.date]}"
 
 
 def _dining(req, plan):
