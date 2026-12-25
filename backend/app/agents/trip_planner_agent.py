@@ -121,7 +121,7 @@ class MultiAgentTripPlanner:
         self.reviewer_agent = SimpleAgent(name="最终行程复核", llm=self.llm, system_prompt=REVIEW_PROMPT)
 
     def plan_trip(self, request: TripRequest, previous: TripPlan | None = None, *,
-                  progress: Callable[[str], None] | None = None) -> TripPlan:
+                  progress: Callable[[str], None] | None = None, defer_photos=False) -> TripPlan:
         stage = "searching"
 
         def checkpoint():
@@ -130,7 +130,8 @@ class MultiAgentTripPlanner:
 
         request = apply_revisions(request)
         if request.journey:
-            return plan_journey(self,request,previous,progress,_retry_call)
+            return plan_journey(self, request, previous, progress, _retry_call,
+                                defer_photos=defer_photos)
         rules = _retry_call(lambda: parse_intent(self.intent_agent, request), checkpoint)
         if rules.min_places and rules.max_places and rules.min_places > rules.max_places:
             raise NoFeasiblePlan()
@@ -333,16 +334,7 @@ class MultiAgentTripPlanner:
         return plan
 
 
-# 全局多智能体系统实例
-_multi_agent_planner = None
-
-
 def get_trip_planner_agent() -> MultiAgentTripPlanner:
-    """获取多智能体旅行规划系统实例(单例模式)"""
-    global _multi_agent_planner
-
-    if _multi_agent_planner is None:
-        _multi_agent_planner = MultiAgentTripPlanner()
-
-    return _multi_agent_planner
+    """复用模型客户端，每个请求单独维护四个智能体的会话。"""
+    return MultiAgentTripPlanner()
 

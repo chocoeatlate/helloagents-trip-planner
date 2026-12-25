@@ -301,6 +301,74 @@ class DestinationTests(unittest.TestCase):
         self.assertEqual(p.days[0].attractions[0].name, PARK)
         self.assertIn("闭馆", "".join(p.journey["explanations"]))
 
+    def test_first_draft_timeout_retries_without_restarting_city_search(self):
+        req = request(overnight=True, arrival_place="甲站", departure_place="甲站")
+        draft = self.owner.planner_agent.run
+
+        def respond(*args, **kwargs):
+            if draft.call_count == 1:
+                raise TimeoutError()
+            return draft.return_value
+
+        draft.side_effect = respond
+        plan = self.generate(req, [[PARK], [ART]], [PARK])
+        self.assertEqual(draft.call_count, 2)
+        self.owner.intent_agent.run.assert_called_once()
+        self.catalog.assert_called_once()
+        self.owner.reviewer_agent.run.assert_called_once()
+        self.assertTrue(plan.days[0].hotel)
+        self.assertEqual(plan.days[0].attractions[0].official_name, PARK)
+
+    def test_draft_timeout_uses_verified_candidates_and_still_reviews(self):
+        self.owner.planner_agent.run.side_effect = TimeoutError()
+        self.catalog.return_value = [
+            {"地点": PARK, "类别": "风景名胜;公园广场;公园", "坐标": "120.1,30.1"}
+        ]
+        plan = self.generate(request(), [[PARK]], [PARK])
+        self.assertEqual([a.official_name for a in plan.days[0].attractions], [PARK])
+        self.poi.assert_called()
+        self.assertEqual(self.owner.planner_agent.run.call_count, 3)
+
+    def test_stream_can_defer_photos_but_not_review(self):
+        req = request()
+        self.generate(req, [[PARK]])
+        self.photos.reset_mock()
+        self.owner.reviewer_agent.reset_mock()
+        plan = journey_planner.plan_journey(
+            self.owner, req, None, None, _retry_call, defer_photos=True
+        )
+        self.assertTrue(plan.days[0].attractions)
+        self.owner.reviewer_agent.run.assert_called_once()
+        self.photos.assert_not_called()
+
+    def test_reviewer_receives_full_timeline_and_any_different_leg(self):
+        from app.services.travel_needs import _review_days
+
+        plan = self.generate(request(overnight=True), [[PARK], [ART]])
+        data = json.loads(self.owner.reviewer_agent.run.call_args.args[0])
+        ref = data["当前方案"][0]["路段"][0]["详见时间线"]
+        event = next(e for e in data["目的地时间线"]["events"] if e["start"] == ref and e.get("leg"))
+        leg = plan.days[0].legs[0]
+        self.assertEqual(event["leg"], leg.model_dump(mode="json"))
+        leg.minutes += 5
+        self.assertEqual(_review_days(plan)[0]["路段"][0]["minutes"], leg.minutes)
+
+    def test_hotel_model_retry_keeps_the_same_verified_candidates(self):
+        from app.services import hotel_selection
+
+        req = request(overnight=True)
+        plan = self.generate(req, [[PARK], [ART]])
+        self.owner.hotel_agent.run.side_effect = [TimeoutError(), '{"0":{"price":200,"type":"经济型酒店"}}']
+        row = (1, self.hotel.name, self.hotel.poi_type, self.hotel.location, "", "", "", self.hotel.poi_id)
+        with patch.object(hotel_selection, "city_center", return_value=None), patch.object(
+            hotel_selection, "_catalog", return_value=[row]
+        ) as catalog:
+            hotels = hotel_selection.recommend_hotels(
+                plan, req, self.owner.hotel_agent, ask=lambda op: _retry_call(op, lambda: None)
+            )
+        catalog.assert_called_once()
+        self.assertEqual(hotels[0].estimated_cost, 200)
+
     def test_photo_lookup_waits_for_review_and_only_searches_retained_sights(self):
         self.hours[MUSEUM] = "周一闭馆"
         photo = PhotoSelection(("https://images.unsplash.com/photo-verified",), "unsplash")
@@ -501,7 +569,7 @@ class DestinationTests(unittest.TestCase):
                 location="120.3,30.3",
             ),
         ]
-        with patch("app.services.travel_needs.search_amap_places", return_value=rows) as search:
+        with patch("app.services.travel_needs.search_sight_places", return_value=rows) as search:
             result = candidates(req, [], rules, None, extra_terms=["风景名胜"])
         search.assert_called_once()
         self.assertEqual(result[0]["地点"], "府城古迹")
@@ -869,6 +937,40 @@ class DestinationTests(unittest.TestCase):
             self.assertEqual((actual("包车").minutes, actual("包车").cost), (16, None))
             self.assertEqual((actual("自驾").minutes, actual("自驾").cost), (11, 8))
 
+    def test_viewing_activity_is_not_an_extra_place(self):
+        for text, extracted, expected in [
+            ("想看升旗", ["升旗"], []),
+            ("必须去看升旗", [], []),
+            ("必须去天安门广场看升旗", ["升旗"], ["天安门广场"]),
+            ("只去西湖看日落", ["西湖看日落"], ["西湖"]),
+            ("必去日月潭、日出公园", [], ["日月潭", "日出公园"]),
+        ]:
+            with self.subTest(text=text):
+                req = request()
+                req.free_text_input = text
+                agent = self.owner.intent_agent
+                agent.run.return_value = json.dumps(dict(required=extracted))
+                self.assertEqual(parse_intent(agent, req).required, expected)
+                self.assertEqual(req.free_text_input, text)
+
+    def test_sight_lookup_reuses_only_matching_successes(self):
+        from app.services import amap_service as amap
+
+        amap._sight_rows.cache_clear()
+        self.addCleanup(amap._sight_rows.cache_clear)
+        with patch.object(amap.time, "monotonic", return_value=10) as clock, patch.object(
+            amap, "search_amap_places", side_effect=[[], [1], [2], [3], [4]]
+        ) as lookup:
+            search = amap.search_sight_places
+            self.assertEqual(search("博物馆", "甲市"), [])
+            self.assertEqual(search("博物馆", "甲市"), [1])
+            self.assertEqual(search("博物馆", "甲"), [1])
+            self.assertEqual(search("博物馆", "乙市"), [2])
+            self.assertEqual(search("公园", "甲市"), [3])
+            clock.return_value = 311
+            self.assertEqual(search("博物馆", "甲市"), [4])
+            self.assertEqual(lookup.call_count, 5)
+
     def test_intent_tags_affect_poi_ranking_but_cannot_invent_a_location(self):
 
         req = request()
@@ -882,7 +984,7 @@ class DestinationTests(unittest.TestCase):
             dict(name=n, cityname="测试市", id=n, type="风景名胜", location="120,30")
             for n in ["公园乙", "城市剧院"]
         ]
-        with patch("app.services.travel_needs.search_amap_places", return_value=rows) as lookup:
+        with patch("app.services.travel_needs.search_sight_places", return_value=rows) as lookup:
             result = candidates(req, [], rules, None)
         self.assertEqual(lookup.call_args_list[0].args[0], "剧院")
         self.assertEqual(result[0]["地点"], "城市剧院")
@@ -957,6 +1059,136 @@ class DestinationTests(unittest.TestCase):
         with patch("app.services.dining.nearby_places", return_value=shops):
             result = restaurant_choices(req.city, self.hotel.location, "lunch", 35, set(), req)
         self.assertEqual(result[0].name, "乙素食馆")
+
+
+class RouteSearchTests(unittest.TestCase):
+    def setUp(self):
+        from app.models.schemas import Attraction, Constraints, DayPlan
+        from app.services.journey_timeline import build_windows
+        from app.services.trip_inspector import TripInspector
+
+        self.req = request("08:00", "18:00")
+        self.req.transportation = "公共交通"
+        self.inspector = TripInspector()
+        self.rules = Constraints()
+        self.window = build_windows(self.req, connections.LocalAccess(self.req).preview())[0]
+        self.items = [
+            Attraction(
+                name=name, official_name=name, poi_id=name, description="", visit_duration=90,
+                weekly_hours="09:00-17:00", location=Location(longitude=120 + i / 100, latitude=30),
+            )
+            for i, name in enumerate("甲乙丙丁戊")
+        ]
+        self.day = DayPlan(date=MON, day_index=0, description="", transportation="公共交通",
+                           attractions=self.items)
+
+    def test_impossible_chain_rejected_before_route_lookup(self):
+        from app.services.journey_timeline import place_day
+        from app.services.trip_inspector import ReviewError
+
+        # 五次游览和四次休息在 09:00 至 17:00 内即使不计交通也排不完。
+        with patch("app.services.trip_inspector.travel_leg") as query:
+            with self.assertRaises(ReviewError):
+                place_day(self.req, self.day, self.window, self.items, self.inspector,
+                          self.rules, prune=True)
+            query.assert_not_called()
+
+    def test_waiting_for_opening_can_cover_lunch(self):
+        from app.services.journey_timeline import place_day
+
+        self.items[1].weekly_hours = "13:00-16:00 最晚入场 13:00"
+        with patch("app.services.trip_inspector.travel_leg", side_effect=leg):
+            result, _ = place_day(self.req, self.day, self.window, self.items[:2],
+                                  self.inspector, self.rules, prune=True)
+        self.assertEqual(result.attractions[1].visit_start, "13:00")
+        self.assertEqual([m.type for m in result.meals], ["lunch"])
+
+    def test_deferred_orders_resume_without_removing_required_places(self):
+        from app.services.journey_timeline import orders
+
+        self.rules.min_places = 2
+        self.rules.max_places = 3
+        required = self.items[:1]
+        def paths():
+            return orders(self.inspector, self.day, required, False, self.req, self.rules, self.window)
+        expected = [tuple(a.name for a in path) for path in paths()]
+        choices = paths()
+        first = next(choices)
+        # 已观测到的路程较长，只能用于排序，不能永久排除三景点方案。
+        self.inspector.shortest_observed = {
+            (self.req.city, "公共交通", MON, a.poi_id, b.poi_id): 130
+            for a in self.items for b in self.items if a is not b
+        }
+        actual = [tuple(a.name for a in path) for path in (first, *choices)]
+        self.assertEqual([len(path) for path in actual[:2]], [3, 2])
+        self.assertCountEqual(actual, expected)
+        self.assertTrue(all("甲" in path and len(path) >= 2 for path in actual))
+
+    def test_transit_retains_date_time_and_direction_but_taxi_reuses_route(self):
+        from app.models.schemas import RouteInfo, TransitRide
+        from app.services.trip_routes import _road, travel_leg
+
+        _road.cache_clear()
+        self.addCleanup(_road.cache_clear)
+        a, b = self.items[:2]
+        route = RouteInfo(distance=3200, duration=780, route_type="transit", description="测试",
+                          fare=3, rides=[TransitRide(line="测试线", departure="甲", arrival="乙")])
+        with patch("app.services.trip_routes.get_amap_service") as service, patch(
+            "app.services.trip_routes.monotonic", return_value=100
+        ):
+            query = service.return_value.route_between
+            query.return_value = route
+            for left, right, date, at in [
+                (a, b, MON, "09:00"), (a, b, MON, "09:00"), (b, a, MON, "09:00"),
+                (a, b, TUE, "09:00"), (a, b, MON, "09:01"),
+            ]:
+                result = travel_leg("测试市", left, right, "公共交通", date, at)
+                self.assertEqual(result.reference_time, at)
+            self.assertEqual(query.call_count, 4)
+            travel_leg("测试市", a, b, "打车", MON, "09:00")
+            travel_leg("测试市", a, b, "打车", TUE, "09:01")
+            self.assertEqual(query.call_count, 5)
+
+    def test_busy_day_does_not_query_every_permutation(self):
+        from app.models.schemas import TripPlan
+        from app.services.journey_timeline import schedule_local
+
+        self.req.pace = "充实"
+        self.rules.required = ["甲"]
+        self.rules.min_places = 3
+        self.inspector.required_ids = {"甲"}
+        self.day.attractions.extend([
+            self.items[0].model_copy(update=dict(name=n, official_name=n, poi_id=n))
+            for n in ("己", "庚")
+        ])
+        for i, item in enumerate(self.day.attractions):
+            item.visit_duration = 75
+            item.location = Location(longitude=120 + 0.03 * i, latitude=30)
+        plan = TripPlan(city=self.req.city, start_date=MON, end_date=MON,
+                        days=[self.day], constraints=self.rules, overall_suggestions="")
+
+        def transit(city, a, b, mode, date, at):
+            return leg(city, a, b).model_copy(update=dict(
+                mode="公共交通", minutes=35, cost=4, reference_time=at,
+            ))
+
+        with patch("app.services.trip_inspector.travel_leg", side_effect=transit) as query:
+            events = schedule_local(self.req, plan, [self.window], self.inspector, False)
+        self.assertLess(query.call_count, 100)
+        self.assertEqual(len(plan.days[0].attractions), 3)
+        self.assertIn("甲", [a.name for a in plan.days[0].attractions])
+        for event in events:
+            if "leg" in event:
+                self.assertEqual(event["leg"]["reference_time"], event["start"][11:16])
+
+    def test_cancelled_request_does_not_start_another_lookup(self):
+        from concurrent.futures import CancelledError
+
+        self.inspector.checkpoint = Mock(side_effect=CancelledError)
+        with patch("app.services.trip_inspector.travel_leg") as query:
+            with self.assertRaises(CancelledError):
+                self.inspector._leg("测试市", *self.items[:2], "公共交通", MON, "12:00")
+            query.assert_not_called()
 
 
 class AttractionPhotoTests(unittest.TestCase):

@@ -2,6 +2,7 @@
 
 import re
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from datetime import date, timedelta
 from itertools import permutations, combinations
 from math import comb
@@ -249,10 +250,13 @@ def fit_budget(options: list[list[DayPlan]], hotel: Hotel, limit: int) -> list[D
 
 
 class TripInspector:
-    def __init__(self):
+    def __init__(self, checkpoint=None):
+        self.checkpoint = checkpoint
         self.places = {}
         self.unavailable = set()  # 仅供本次请求后续组合备选景点使用
         self.legs = {}
+        # 仅比较候选顺序，不得作为任何一段的实际公交路线或计费依据。
+        self.shortest_observed = {}
         self.required_ids = set()
         self.minimum = 1
         self.maximum = None
@@ -262,7 +266,10 @@ class TripInspector:
         pending = [name for name in names if name not in self.places]
         failures = []
         with ThreadPoolExecutor(max_workers=4) as pool:
-            lookups = {name: pool.submit(verified_place, plan.city, name, photos and not editing) for name in pending}
+            lookups = {
+                name: pool.submit(copy_context().run, verified_place, plan.city, name, photos and not editing)
+                for name in pending
+            }
             for name, lookup in lookups.items():
                 try:
                     self.places[name] = lookup.result()
@@ -312,12 +319,20 @@ class TripInspector:
             departure = ""
         key = (city, mode, travel_date, departure, a.name, str(a.location), b.name, str(b.location))
         if key not in self.legs:
+            if self.checkpoint:
+                self.checkpoint()
             try:
                 self.legs[key] = travel_leg(city, a, b, mode, travel_date, departure) if departure else travel_leg(city, a, b, mode, travel_date)
             except MapUnavailable:
                 raise
             except ValueError:
                 self.legs[key] = None
+            leg = self.legs[key]
+            if leg and mode in ("公共交通", "混合"):
+                pair = (city, mode, travel_date, a.poi_id, b.poi_id)
+                self.shortest_observed[pair] = min(
+                    self.shortest_observed.get(pair, leg.minutes), leg.minutes
+                )
         return self.legs[key]
 
     def _schedule(self, city, day, order, precise=False):

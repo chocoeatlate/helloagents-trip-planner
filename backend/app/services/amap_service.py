@@ -11,6 +11,7 @@ from hello_agents.tools import MCPTool
 
 from ..config import get_settings
 from .forecast import travel_forecast
+from .planning_time import remaining_seconds
 from ..models.schemas import Location, POIInfo, RouteInfo, TransitRide, WeatherInfo
 
 
@@ -44,16 +45,24 @@ def _amap_query(path: str, **params: str | int) -> dict:
     global _next_request
     # 地图和图片共用一个 Web 服务 Key，集中控制请求频率。
     for attempt in range(3):
+        if not remaining_seconds():
+            raise MapUnavailable("地图查询超时")
         with _request_lock:
+            left = remaining_seconds()
             delay = _next_request - time.monotonic()
+            if left <= max(delay, 0):
+                raise MapUnavailable("地图查询超时")
             if delay > 0:
                 time.sleep(delay)
+            left = remaining_seconds()
+            if not left:
+                raise MapUnavailable("地图查询超时")
             _next_request = time.monotonic() + 0.5
         try:
             response = requests.get(
                 f"https://restapi.amap.com/{path if path.startswith('v5/') else 'v3/' + path}",
                 params={"key": get_settings().amap_api_key, **params},
-                timeout=6,
+                timeout=min(6, left),
             )
             response.raise_for_status()
             data = response.json()
@@ -102,6 +111,26 @@ def search_amap_places(
         offset=10, extensions=extensions,
     )
     return data.get("pois") or []
+
+
+class _EmptySightSearch(Exception):
+    """空结果不缓存，允许后续地点核验重新查询。"""
+
+
+@lru_cache(maxsize=256)
+def _sight_rows(keyword: str, city: str, bucket: int) -> list[dict]:
+    rows = search_amap_places(keyword, city, citylimit=bool(city), extensions="all")
+    if not rows:
+        raise _EmptySightSearch
+    return rows
+
+
+def search_sight_places(keyword: str, city: str) -> list[dict]:
+    """候选、核验和配图共用同城同词的只读搜索结果，最多保留五分钟。"""
+    try:
+        return _sight_rows(keyword, city.strip().removesuffix("市"), int(time.monotonic() // 300))
+    except _EmptySightSearch:
+        return []
 
 
 def search_amap_place_detail(poi_id: str) -> dict:

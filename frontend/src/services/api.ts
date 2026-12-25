@@ -22,10 +22,34 @@ type ProgressHandler = (percent: number, text: string) => void
 type PlanEvent = { hub?: HubPrompt, stage?: keyof typeof stages, result?: TripPlanResponse, error?: string }
 
 async function streamPlan(
+  action: 'plan' | 'replan', payload: object, onProgress: ProgressHandler, signal: AbortSignal, days: number
+): Promise<TripPlan> {
+  // 后端按行程天数限时。另留 10 秒接收终态，防止代理丢包或只剩心跳时一直等待。
+  const controller = new AbortController()
+  const cancel = () => controller.abort()
+  if (signal.aborted) cancel()
+  signal.addEventListener('abort', cancel, { once: true })
+  const seconds = Math.min(300, 90 + 15 * (Math.max(1, days) - 1)) + 10
+  const timer = setTimeout(cancel, seconds * 1000)
+  try {
+    return await readPlan(action, payload, onProgress, controller.signal)
+  } catch (error) {
+    if (controller.signal.aborted && !signal.aborted) {
+      throw new Error('未能及时收到完整行程，请检查连接后按原条件重试。')
+    }
+    throw error
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', cancel)
+  }
+}
+
+async function readPlan(
   action: 'plan' | 'replan', payload: object, onProgress: ProgressHandler, signal: AbortSignal
 ): Promise<TripPlan> {
   const unavailable = '与规划服务的连接已中断，请稍后再试。'
-  const response = await fetch(API_BASE_URL.replace(/\/$/, '') + '/api/trip/' + action + '/stream', {
+  // 已复核的行程先展示，沿用结果页的分批配图和导出前等待流程。
+  const response = await fetch(API_BASE_URL.replace(/\/$/, '') + '/api/trip/' + action + '/stream?defer_photos=true', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -72,12 +96,12 @@ async function streamPlan(
 }
 
 export function generateTripPlan(form: TripFormData, onProgress: ProgressHandler, signal: AbortSignal) {
-  return streamPlan('plan', form, onProgress, signal)
+  return streamPlan('plan', form, onProgress, signal, form.travel_days)
 }
 
 export function replanTrip(plan: TripPlan, changes: string, budget: number | null,
                            onProgress: ProgressHandler, signal: AbortSignal, journey?: JourneyInput, settings?: Preferences, pace?: Pace) {
-  return streamPlan('replan', { plan, changes, budget_limit: budget, journey, ...settings, pace }, onProgress, signal)
+  return streamPlan('replan', { plan, changes, budget_limit: budget, journey, ...settings, pace }, onProgress, signal, plan.days.length)
 }
 
 /**

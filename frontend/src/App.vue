@@ -10,7 +10,7 @@
         <router-view />
       </a-layout-content>
       <a-layout-footer style="text-align: center">
-        HelloAgents智能旅行助手 ©2025 基于HelloAgents框架
+        HelloAgents智能旅行助手 ©2026 基于HelloAgents框架 By XuYang
       </a-layout-footer>
     </a-layout>
   </div>

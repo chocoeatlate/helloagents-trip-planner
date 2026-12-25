@@ -121,7 +121,7 @@ def _catalog(plan: TripPlan, preference: str, center: Location | None, hubs=()):
     return selected
 
 
-def recommend_hotels(plan: TripPlan, request: TripRequest, agent, boundaries=None) -> list[Hotel]:
+def recommend_hotels(plan: TripPlan, request: TripRequest, agent, boundaries=None, *, ask=None) -> list[Hotel]:
     try:
         center = city_center(plan.city)
     except ValueError:
@@ -142,10 +142,14 @@ def recommend_hotels(plan: TripPlan, request: TripRequest, agent, boundaries=Non
     if boundaries:
         prompt["抵离地点及时间"] = boundaries
         prompt["住宿人数与间数"] = [request.journey.guests,request.journey.rooms]
-    agent.clear_history()
-    raw = agent.run(json.dumps(prompt, ensure_ascii=False), temperature=0.2,
-                    response_format={"type": "json_object"}, timeout=60)
-    quotes = json.loads(raw[raw.find("{"):raw.rfind("}") + 1])
+    def quote_rooms():
+        agent.clear_history()
+        raw = agent.run(json.dumps(prompt, ensure_ascii=False), temperature=0.2,
+                        response_format={"type": "json_object"}, timeout=60)
+        return json.loads(raw[raw.find("{"):raw.rfind("}") + 1])
+
+    # 只重试模型估价，不重复搜索高德酒店和市中心。
+    quotes = ask(quote_rooms) if ask else quote_rooms()
     ranked = []
     for i, (score, name, poi_type, point, address, note, rating, uid) in enumerate(rows):
         offer = quotes.get(str(i)) if isinstance(quotes, dict) else None

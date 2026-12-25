@@ -79,14 +79,16 @@ def travel_leg(
     failed = False
     for method in modes:
         try:
+            # 高德只有公交接口接收出发日期和时刻。其余方式在原有半小时
+            # 缓存窗口内复用同向查询，等车、人数、分摊费用仍按本次请求另算。
             route = _road(
                 city,
                 (a.longitude, a.latitude),
                 (b.longitude, b.latitude),
                 method,
                 int(monotonic() // 1800),
-                date,
-                at,
+                date if method == "transit" else "",
+                at if method == "transit" else "",
             )
             if not isfinite(route.distance) or route.distance <= 0 or route.duration <= 0:
                 continue

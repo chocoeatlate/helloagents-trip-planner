@@ -15,7 +15,7 @@ from .amap_service import (
     parse_amap_location,
     same_city,
     search_amap_place_detail,
-    search_amap_places,
+    search_sight_places,
 )
 from .photo_ranking import (
     bund_photo_candidate,
@@ -146,11 +146,6 @@ def _match_score(poi: dict, city: str, name: str) -> int:
     return 0
 
 
-@lru_cache(maxsize=256)
-def _search_places(city: str, keyword: str) -> list[dict]:
-    return search_amap_places(keyword, city, citylimit=bool(city), extensions="all")
-
-
 def _place_photos(poi: dict) -> list[tuple[str, str]]:
     photos = []
     for photo in poi.get("photos") or []:
@@ -177,7 +172,7 @@ def _matching_places(city: str, name: str) -> list[tuple[int, dict]]:
     failed = False
     for keyword in keywords:
         try:
-            places = _search_places(city, keyword)
+            places = search_sight_places(keyword, city)
         except ValueError:
             failed = True
             continue

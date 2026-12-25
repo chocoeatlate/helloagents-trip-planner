@@ -3,7 +3,7 @@ import json
 import re
 
 from ..models.schemas import Constraints
-from .amap_service import search_amap_places, same_city
+from .amap_service import search_sight_places, same_city
 from .timetable import weather_level
 from .custom_preferences import profile_for
 from .sight_filter import sight_score, transit_name
@@ -24,7 +24,8 @@ GROUPS = {
 }
 
 INTENT_PROMPT = """从旅行者输入抽取可执行条件。仅返回 JSON 对象。后续意见覆盖原文冲突条目。
-required 为明确必去、只去、保留的具体景点名数组，excluded 为明确拒绝的景点名或类别数组，
+required 为明确必去、只去、保留的具体景点名数组，excluded 为明确拒绝的景点名或类别数组。
+看升旗、看日落、看熊猫等活动不是景点名。地点和活动连写时只提取地点，活动要求保留在原文供规划和复核。
 avoid_food 为不吃或过敏食物的关键词数组。所有词必须逐字来自输入，不能联想扩写。
 min_places 和 max_places 只在明确要求每天最少、最多或单日指定数量时填整数，其他填 null。
 逐项分析自定义同行、交通、住宿、旅行偏好，结合人数和交通推断步行与休息需求。返回 profile 对象，sights、hotels、dining 分别为建议检索的景点主题、住宿特征、餐饮偏好关键词数组，逐字取自自定义输入，每词2至12字，不提取否定条件、个人姓名及联系方式。gentle 为布尔值，表示同行是否需要少走路和更多休息。其他交通由地图核算，不能假定费用、优惠或设施可用。若有自定义同行、旅行或住宿需求，profile 还可输出 tags 语义标签数组，从博物馆、科技馆、剧院、美术馆、园林、古建筑、观景台、城市公园、老字号、素食、家常菜、民宿、亲子、商务、快捷、公寓、近地铁中选与该需求直接相关的正向检索标签。未填写则留空。
@@ -32,6 +33,7 @@ min_places 和 max_places 只在明确要求每天最少、最多或单日指定
 
 REVIEW_PROMPT = """你是独立行程复核智能体。核对原始需求和所有追加意见（最新优先）与最终行程事实是否一致。
 逐项核查必去与排除项、全部偏好、同行人、餐饮禁忌、天气、开放时段、预算与每天用时。只用提供的证据。
+核对原文中的活动要求。到达场地不等于赶上仪式或演出，不能将未经核实的活动时间当作已满足的硬性要求。
 以实际时间及游览时段为准，早上、下午、晚上都列有实际游览时即视为时段完整，不设每时段额外时长门槛。仅当用户在文字中明确指定半天时，游览和市内通勤合计至多240分钟，仍按抵离边界安排合适餐次，不为凑数增加地点。
 住宿偏好仅参与排序，除非用户明确要求必须住某档次，否则不要仅因不同档次或用餐前等候而退回。
 核实景点符合用户偏好且具有当地特色，不把交通设施或普通住宅、写字楼当作游览点。以节奏和实际时段为准，休息和自由活动是合理安排，除用户明确指定外不要求每个时段都游览。
@@ -87,9 +89,18 @@ def _explicit_count(inputs, days):
     return None
 
 
+def _place_part(text):
+    """只清理地点栏的观赏动作。原文仍完整传给规划和复核智能体。"""
+    text = text.strip()
+    if re.fullmatch(r"(?:观看|观赏|看)?(?:升旗(?:仪式)?|日出|日落|灯光秀)", text):
+        return ""
+    return re.sub(r"(?:观看|观赏|看)(?:升旗(?:仪式)?|日出|日落|灯光秀|大?熊猫)$", "", text).strip()
+
+
 def explicit_places(inputs, obj):
     """将明确列举的地点保留到用户明确更改为止，避免模型在重排时遗漏原条件。"""
-    yes, no = list(obj["required"]), list(obj["excluded"])
+    yes = list(dict.fromkeys(filter(None, map(_place_part, obj["required"]))))
+    no = list(obj["excluded"])
     only = False
     for turn, raw in enumerate(inputs):
         for clause in re.split(r"[，,。；;\n]",raw):
@@ -103,6 +114,8 @@ def explicit_places(inputs, obj):
             pieces = [terms] if terms in yes+no else re.split(r"、|以及|(?<=..)和(?=.{2,})",terms)
             for text in pieces:
                 name=re.split(r"(?:游玩|参观|游览|至少|停留|待满|玩\d|\d+小时|玩[一二两三四五]个?小时|[，,。]|再去)",text)[0].strip()
+                if action in ("必须去", "一定要去", "必去", "只去", "只保留", "取消必去"):
+                    name = _place_part(name)
                 if not 2<=len(name)<=32 or re.search(r"一个|两个|景点|地方|室内|室外|户外|[几些类个处]|^\d+$|不要|或者|附近|最好|优先|必须|之前|之后",name):
                     continue
                 if transit_name(name) or name in ("博物馆","公园","美术馆","商场","酒店","餐厅"):
@@ -124,7 +137,7 @@ def parse_intent(agent, request, hubs=None):
     if not request.journey and not any(t.strip() for t in inputs):
         return Constraints()
     agent.clear_history()
-    data = {"天数": request.travel_days, "按先后顺序提出的要求": inputs,
+    data = {"目的地": request.city, "天数": request.travel_days, "按先后顺序提出的要求": inputs,
             "同行类型":request.travelers,"市内交通":request.transportation,
             "住宿偏好":request.accommodation, "旅行偏好": request.preferences,
             "自定义要求": {"同行":custom.travelers,"交通":custom.transportation,
@@ -233,7 +246,7 @@ def candidates(request, forecast, rules, previous, *, extra_terms=None):
     failed = False
     for term in dict.fromkeys(terms):
         try:
-            rows = search_amap_places(term, request.city, extensions="all")
+            rows = search_sight_places(term, request.city)
         except (ValueError, TimeoutError):
             failed = True
             continue
@@ -298,16 +311,45 @@ class RevisionNeeded(ValueError):
     """复核模型给出了明确修改要求。"""
 
 
+def _review_days(plan):
+    """仅在复核请求中引用完全相同的记录。时间线保留每段路线的完整证据。"""
+    days = summary(plan)
+    if not plan.journey:
+        return days
+    events = plan.journey.get("events", [])
+    first_hotel = None
+    for day in days:
+        hotel = day["酒店"]
+        if hotel:
+            if first_hotel is None:
+                first_hotel = (day["日期"], hotel)
+            elif first_hotel[1] == hotel:
+                day["酒店"] = {"名称": hotel["名称"], "详情同": first_hotel[0]}
+        # 接驳和游览路段可能不同。只合并能逐段匹配的记录，异常差异仍需交给复核。
+        timeline = [
+            e for e in events if e.get("leg") and e["start"][:10] == day["日期"]
+        ]
+        for i, leg in enumerate(day["路段"]):
+            match = next((e for e in timeline if e["leg"] == leg), None)
+            if match:
+                day["路段"][i] = {
+                    "起点": leg["origin"], "终点": leg["destination"],
+                    "详见时间线": match["start"],
+                }
+                timeline.remove(match)
+    return days
+
+
 def audit(agent, request, plan, previous):
     facts = {"输入": request.model_dump(mode="json"), "提取条件": plan.constraints.model_dump(),
-             "当前方案": summary(plan), "按日期匹配的天气预报": [w.model_dump() for w in plan.weather_info],
+             "当前方案": _review_days(plan), "按日期匹配的天气预报": [w.model_dump() for w in plan.weather_info],
              "人均费用": plan.budget.model_dump(), "上版": summary(previous) if previous else None}
     if plan.journey:
         facts["目的地时间线"] = plan.journey
         from datetime import date
         facts["日期与星期"]={d.date:"星期"+"一二三四五六日"[date.fromisoformat(d.date).weekday()] for d in plan.days}
     agent.clear_history()
-    verdict = json.loads(agent.run(json.dumps(facts, ensure_ascii=False), temperature=0,
+    verdict = json.loads(agent.run(json.dumps(facts, ensure_ascii=False, separators=(",", ":")), temperature=0,
                                    response_format={"type": "json_object"}, timeout=75))
     if not isinstance(verdict, dict) or verdict.get("decision") not in ("accept", "revise"):
         raise ValueError("复核结果格式无效")

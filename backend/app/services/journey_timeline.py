@@ -30,6 +30,7 @@ from .timetable import (
 from .travel_needs import matches_required
 from .trip_inspector import ReviewError, half_days
 from .trip_routes import for_party, meters
+from .planning_time import remaining_seconds
 
 
 def meal_bounds(day, kind, *, late_breakfast=False):
@@ -246,10 +247,9 @@ def orders(inspector, day, required, editing, req, rules, window):
     )
     desired = max(minimum, target_count(req, window.available))
     max_size = min(len(items), rules.max_places or len(items), desired)
-    for size in range(max_size, minimum - 1, -1):
-        if not size:
-            yield ()
-            continue
+
+    def ranked_paths(size):
+        seen = set()
         for group in inspector._groups(items, size):
             if (
                 any(a not in group for a in required)
@@ -257,9 +257,42 @@ def orders(inspector, day, required, editing, req, rules, window):
             ):
                 continue
 
-            yield from sorted(
+            paths = sorted(
                 inspector._orders(group), key=lambda path: route_rank(path, req, day, window, limits)
             )[:8]
+            for path in paths:
+                key = tuple(a.poi_id for a in path)
+                if key not in seen:
+                    seen.add(key)
+                    yield path
+
+    # 公交每换一个出发分钟都需要新查询。用当天同向路段已查到的最短用时
+    # 判断尝试顺序。不同分钟的班次可能不同，所以只推迟、不据此判定不可达。
+    deferred = []
+    smallest = max(minimum, 1)
+    for size in range(max_size, smallest - 1, -1):
+        initial = len(inspector.legs)
+        for path in ranked_paths(size):
+            # 临近时限时，先试能满足必去和每日下限的紧凑组合，给复核留时间。
+            # 若未找到可行路线，仍可继续尝试推迟的组合。
+            if (size > smallest and len(inspector.legs) - initial >= size + 1
+                    and remaining_seconds() < 30 + 4 * (req.travel_days - day.day_index)):
+                deferred.append(path)
+                continue
+            if size > smallest and inspector.shortest_observed:
+                adjusted = meals_for_order(req, day, window, path, rules)
+                estimates = _latest_arrivals(
+                    req, day, adjusted, path, [limits[a.poi_id] for a in path],
+                    hints=inspector.shortest_observed,
+                )
+                if minutes(moment(day.date, "00:00"), window.start) > estimates[0][-1]:
+                    deferred.append(path)
+                    continue
+            yield path
+    # 没有可行方案时，所有推迟的顺序仍按准确出发时刻复算。
+    yield from deferred
+    if minimum == 0:
+        yield ()
 
 
 def meals_for_order(req, day, window, order, rules):
@@ -300,8 +333,61 @@ def meals_for_order(req, day, window, order, rules):
     return replace(window, meals=list(lengths), meal_lengths=lengths, late_breakfast=late_breakfast)
 
 
-def place_day(req, day, window, order, inspector, rules):
-    window = meals_for_order(req, day, window, order, rules)
+def _latest_arrivals(req, day, window, order, limits, *, hints=None):
+    """倒推每个景点允许的最晚到达分钟。
+
+    表中第 i 行、第 j 列表示从第 i 处开始，尚有最后 j 餐未吃。
+    允许把饭安排在任意两站之间或等开门时。默认放宽到交通零耗时，
+    用于排除必然超时的顺序。传入 hints 的结果仅用于排序。
+    """
+    midnight = moment(day.date, "00:00")
+    end = minutes(midnight, window.end)
+    cutoff = minutes(midnight, window.visit_end or window.end)
+    rest = rest_minutes(req)
+    meals = []
+    for kind in reversed(window.meals):
+        # 同日游直接去枢纽时，晚餐是否可行要等真实接驳倒推完才能确定。
+        if window.direct and kind == "dinner":
+            continue
+        first, last = meal_bounds(day.date, kind, late_breakfast=window.late_breakfast)
+        meals.append((minutes(midnight, first), minutes(midnight, last), window.meal_minutes(kind)))
+
+    n = len(order)
+    latest = [[-1] * (len(meals) + 1) for _ in range(n + 1)]
+    latest[n][0] = end
+    for i in range(n, -1, -1):
+        row = latest[i]
+        if i < n:
+            item, limit = order[i], limits[i]
+            slots = hours_for(item, day.date)
+            close = min(cutoff, limit.end)
+            if (day.night_indoor and item.exposure != "室内") or (
+                slots is None and not suitable_evening(item, day)
+            ):
+                close = min(close, 18 * 60)
+            if slots is None:
+                slots = ((0, 1440, 1440),)
+            gap = rest if i + 1 < n else 0
+            if hints and i + 1 < n:
+                pair = (req.city, req.local_mode, day.date, item.poi_id, order[i + 1].poi_id)
+                gap += hints.get(pair, 0)
+            for j, following in enumerate(latest[i + 1]):
+                finish = min(close, following - gap)
+                for opens, closes, admission in slots:
+                    start = min(admission, min(finish, closes) - item.visit_duration)
+                    if limit.exact:
+                        start = min(start, limit.start)
+                    if start >= max(opens, limit.start):
+                        row[j] = max(row[j], start)
+        # 也可以先用餐，再开始这一站。保留两种安排中允许较晚到达的那种。
+        for j, (opens, closes, length) in enumerate(meals, 1):
+            start = min(row[j - 1], closes) - length
+            if start >= opens:
+                row[j] = max(row[j], start)
+    return latest
+
+
+def place_day(req, day, window, order, inspector, rules, *, prune=False):
     current = window.start
     # 未指定抵达点的无住宿行程从第一处实际活动开始，不生成虚拟接驳。
     previous = window.origin or (order[0] if order else window.finish)
@@ -309,6 +395,18 @@ def place_day(req, day, window, order, inspector, rules):
     waits = 0
     pending = set(window.meals)
     midnight = moment(day.date, "00:00")
+    limits = [visit_limit(req, required_name(a, rules) or a.name) for a in order]
+    deadlines = _latest_arrivals(req, day, window, order, limits) if prune and len(order) > 1 else None
+
+    def check_remaining(i):
+        if deadlines is None:
+            return
+        left = len(pending) - int(window.direct and "dinner" in pending)
+        if minutes(midnight, current) > deadlines[i][left]:
+            raise ReviewError(
+                f"{day.date} 从{order[i].name}起的剩余景点、休息和用餐无法在可用时段内排完，"
+                "请调整顺序或更换游览日期。"
+            )
 
     def move(stop, latest=None):
         nonlocal current, previous
@@ -412,7 +510,9 @@ def place_day(req, day, window, order, inspector, rules):
         current = plus(current, length)
         pending.remove(kind)
 
-    fixed_first = order and visit_limit(req, required_name(order[0], rules) or order[0].name)
+    if order and pending:
+        check_remaining(0)
+    fixed_first = order and limits[0]
     for kind in MEALS:
         if current < bounds(kind)[0]:
             continue
@@ -430,8 +530,9 @@ def place_day(req, day, window, order, inspector, rules):
     for i, item in enumerate(order):
         if i:
             wait(plus(current, rest_minutes(req)), "休息")
+        check_remaining(i)
         move(item)
-        limit = visit_limit(req, required_name(item, rules) or item.name)
+        limit = limits[i]
         if limit.day is not None and day.day_index + 1 != limit.day:
             raise ReviewError(f"{item.name}需要按指定日期游览，请调整日期。")
         slots = hours_for(item, day.date)
@@ -620,10 +721,8 @@ def schedule_local(req, plan, windows, inspector, editing):
                 key=lambda a: not any(t in a.official_name + a.poi_type for t in req._profile.sights)
             )
         for order in orders(inspector, day, required, editing, req, plan.constraints, w):
-            if (
-                sum(a.visit_duration for a in order)
-                > meals_for_order(req, day, w, order, plan.constraints).available
-            ):
+            adjusted = meals_for_order(req, day, w, order, plan.constraints)
+            if sum(a.visit_duration for a in order) > adjusted.available:
                 continue
             outdoors = [a for a in order if a.exposure == "户外"]
             short_pair = (
@@ -639,7 +738,9 @@ def schedule_local(req, plan, windows, inspector, editing):
                 fault = "天气不适宜，请缩减户外活动或改为室内场馆"
                 continue
             try:
-                result, local = place_day(req, day, w, order, inspector, plan.constraints)
+                result, local = place_day(
+                    req, day, adjusted, order, inspector, plan.constraints, prune=not editing
+                )
             except ReviewError as e:
                 fault = str(e)
                 continue
